@@ -147,7 +147,7 @@ Step types for v1: `goto`, `click`, `fill`, `waitForSelector`. `measure` on a cl
 ### Metric definitions (document these in code comments and in the output)
 - **LCP:** via `PerformanceObserver` (`largest-contentful-paint`), last entry before the page settles.
 - **TBT:** sum of `(duration − 50ms)` over `longtask` entries after FCP. Lab approximation; differs slightly from Lighthouse's FCP-to-TTI window. Say so.
-- **Click-to-paint (scripted):** time from click dispatch to the next presented frame after the click (double `requestAnimationFrame`) once the resulting DOM change/network activity has settled. A lab proxy for INP, not INP.
+- **Click-to-paint (scripted):** time from click dispatch to the first double-`requestAnimationFrame` after the first DOM mutation that follows the click (the first visual response). If no mutation occurs within 5s, record `null` and a warning. A lab proxy for INP, not INP.
 - **JS heap peak (MB):** max `JSHeapUsedSize` from periodic CDP `Performance.getMetrics` sampling. Note the sampling interval; a peak between samples can be missed.
 - **Total transferred (KB):** encoded bytes from CDP network events / HAR.
 
@@ -159,11 +159,11 @@ Step types for v1: `goto`, `click`, `fill`, `waitForSelector`. `measure` on a cl
 
 ### Steps (do ONE at a time; only the CURRENT one)
 
-**1.1 — CURRENT: scaffold + `packages/presets`**
+**1.1 — done: scaffold + `packages/presets`**
 Zod `PresetSchema` (schemaVersion 1; `network{downloadKbps, uploadKbps, rttMs, jitterMs, packetLossPct}`, `device{cpuSlowdown, memoryMb, cpus}`, `provenance{source, notes, verified}`), three placeholder presets (`tier2-jio-peak`, `tier3-patchy-4g`, `budget-android-floor`), `listPresets()`, `loadPreset()`, Vitest tests, `run show-preset <name>` CLI.
 Done: `pnpm install && pnpm typecheck && pnpm test` pass; `run show-preset tier3-patchy-4g` prints valid JSON; `run show-preset nonexistent` exits non-zero listing valid names.
 
-**1.2 — runner core (works on ANY OS, CDP emulation only)**
+**1.2 — CURRENT: runner core (works on ANY OS, CDP emulation only)**
 `packages/runner`: Playwright harness, flow loader, metric collection, N-pass aggregation (median/min/max/cv), HAR, environment block, CPU benchmark, `fixtures/site` test site (static server with one heavy asset, a search box, and buttons). Shaping via CDP emulation, labelled `cdp-emulation`.
 Done: `vitaltest run --flow fixtures/flows/basic.json --preset tier3-patchy-4g` produces `results.json` that passes its own Zod schema; aggregation unit tests pass; heavier fixture variants show measurably worse LCP than the light one.
 
@@ -186,4 +186,4 @@ A developer can point the CLI at a real multi-step flow, get trustworthy median 
 
 ## 9. Current focus
 
-**Step 1.1.** Design it so Step 1.2 can consume it unchanged (the runner reads presets only through `loadPreset()`).
+**Step 1.2.** `packages/runner` core with CDP emulation only (`shapingMethod: "cdp-emulation"`), `fixtures/site`, and the `vitaltest run` CLI. Reads presets only via `loadPreset()` from `@vitaltest/presets`.
