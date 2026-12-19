@@ -1,0 +1,98 @@
+import { z } from "zod";
+
+export const AggregatedMetricSchema = z.strictObject({
+  median: z.number().nullable(),
+  min: z.number().nullable(),
+  max: z.number().nullable(),
+  mean: z.number().nullable(),
+  stdev: z.number().nullable(),
+  cv: z.number().nullable(),
+  values: z.array(z.number().nullable()),
+  nullCount: z.number().int().min(0),
+  unstable: z.boolean(),
+  warnings: z.array(z.string()),
+});
+
+export const PassResultSchema = z.strictObject({
+  pass: z.number().int().min(1),
+  lcpMs: z.number().nullable(),
+  fcpMs: z.number().nullable(),
+  tbtMs: z.number().nullable(),
+  longTaskCount: z.number().int().min(0),
+  clickToPaintMs: z.record(z.string(), z.number().nullable()),
+  jsHeapPeakMb: z.number().nullable(),
+  heapSamples: z.number().int().min(0),
+  totalTransferredKb: z.number().min(0),
+  harTransferredKb: z.number().nullable(),
+  harPath: z.string(),
+  warnings: z.array(z.string()),
+});
+
+export const ShapingMethodSchema = z.enum([
+  "netem",
+  "toxiproxy",
+  "cdp-emulation",
+  "none",
+]);
+
+export const EnvironmentSchema = z.strictObject({
+  preset: z.strictObject({
+    name: z.string(),
+    schemaVersion: z.number().int().min(1),
+    verified: z.boolean(),
+    source: z.string(),
+  }),
+  shapingMethod: ShapingMethodSchema,
+  notApplied: z.array(z.string()),
+  versions: z.strictObject({
+    node: z.string(),
+    playwright: z.string(),
+    chromium: z.string(),
+  }),
+  host: z.strictObject({
+    platform: z.string(),
+    arch: z.string(),
+    osRelease: z.string(),
+    cpuModel: z.string(),
+    cpuCores: z.number().int().min(1),
+    totalMemoryMb: z.number().int().min(1),
+  }),
+  cpuBenchmark: z.strictObject({
+    workload: z.string(),
+    runsMs: z.array(z.number().min(0)).min(1),
+    medianMs: z.number().min(0),
+  }),
+  heapSampleIntervalMs: z.number().int().min(1),
+});
+
+export const ResultsSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  timestamp: z.string(),
+  flow: z.strictObject({
+    name: z.string(),
+    stepCount: z.number().int().min(1),
+  }),
+  passCount: z.number().int().min(1),
+  unstableCvThreshold: z.number().positive(),
+  metricDefinitions: z.strictObject({
+    lcpMs: z.string(),
+    tbtMs: z.string(),
+    clickToPaintMs: z.string(),
+    jsHeapPeakMb: z.string(),
+    totalTransferredKb: z.string(),
+  }),
+  metrics: z.strictObject({
+    lcpMs: AggregatedMetricSchema,
+    fcpMs: AggregatedMetricSchema,
+    tbtMs: AggregatedMetricSchema,
+    jsHeapPeakMb: AggregatedMetricSchema,
+    totalTransferredKb: AggregatedMetricSchema,
+    clickToPaintMs: z.record(z.string(), AggregatedMetricSchema),
+  }),
+  passes: z.array(PassResultSchema).min(1),
+  environment: EnvironmentSchema,
+  warnings: z.array(z.string()),
+});
+
+export type Results = z.infer<typeof ResultsSchema>;
+export type PassResult = z.infer<typeof PassResultSchema>;
