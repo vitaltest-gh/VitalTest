@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "name": "tier3-patchy-4g",
+  "description": "Patchy Tier-3 4G with higher latency, jitter, and packet loss (placeholder)",
+  "network": {
+    "downloadKbps": 2500,
+    "uploadKbps": 800,
+    "rttMs": 250,
+    "jitterMs": 80,
+    "packetLossPct": 3
+  },
+  "device": {
+    "cpuSlowdown": 4,
+    "memoryMb": 2048,
+    "cpus": 2
+  },
+  "provenance": {
+    "source": "",
+    "notes": "placeholder, replace with TRAI/CrUX-derived values",
+    "verified": false
+  }
+}

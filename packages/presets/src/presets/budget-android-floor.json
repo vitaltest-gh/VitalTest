@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "name": "budget-android-floor",
+  "description": "Slow network plus heavily throttled CPU and 2 GB RAM (placeholder)",
+  "network": {
+    "downloadKbps": 1600,
+    "uploadKbps": 750,
+    "rttMs": 150,
+    "jitterMs": 50,
+    "packetLossPct": 2
+  },
+  "device": {
+    "cpuSlowdown": 6,
+    "memoryMb": 2048,
+    "cpus": 2
+  },
+  "provenance": {
+    "source": "",
+    "notes": "placeholder, replace with TRAI/CrUX-derived values",
+    "verified": false
+  }
+}

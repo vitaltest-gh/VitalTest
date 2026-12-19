@@ -1,0 +1,189 @@
+# CONTEXT.md — VitalTest (read fully before every task)
+
+This file is the source of truth for scope, stack, and rules. If a request conflicts with this file, STOP and ask. Do not silently expand scope.
+
+---
+
+## 1. What VitalTest is
+
+A pre-merge web performance and mobile-resilience testing tool for **real Indian networks and budget Android devices**.
+
+- **Problem:** Web apps are built and tested on fast laptops and fiber, but many Indian users (Tier-2/3/4) are on low-end Android phones over congested, high-latency, lossy 4G. Regressions ship because nobody tests that way.
+- **Solution:** A GitHub Action plus a Dockerized Playwright runner that executes multi-step user flows under kernel-level network shaping (`tc netem`) and CPU/RAM caps, compares results with the `main` baseline, and posts a regression report as a **single, updating GitHub PR comment**.
+- **Customer (ICP):** Seed to Series C Indian B2C/B2B startups with mobile-heavy funnels (fintech, D2C, edtech, agritech, healthcare, logistics).
+- **Out of scope markets for v1:** freelancers, Indian government portals.
+- **Business model (hypothesis, NOT validated):** open-source runner; paid hosted baselines/history, API keys, later an India-region self-hosted runner.
+
+---
+
+## 2. Non-negotiable product rules
+
+1. **Ground truth only.** All metrics come from real headless Chromium runs via Playwright with real shaping and CPU throttling. NEVER predict or estimate load times with models or heuristics.
+2. **The PR comment is the product.** Clarity, accuracy, and speed of the report matter more than any dashboard.
+3. **Advisory by default.** Never hard-block merges in v1. Always run **3 passes and report the median**, and also report the spread.
+4. **No 0–100 scores.** Output raw metrics: **LCP, TBT, scripted click-to-paint latency, JS heap peak (MB), total transferred (KB)**, plus a **5-frame filmstrip** (1s, 3s, 5s, 7s, 9s).
+5. **Security first.** Private source code is never uploaded to our servers. The Action runs in the customer's CI and reads only the PR's `git diff` locally. Support BYOK and a strict `--no-ai` mode.
+6. **Data licensing.** Use ONLY commercially permissible data: TRAI MySpeed (GODL) and Google CrUX. NEVER use or reference Ookla Open Data (CC BY-NC-SA, non-commercial).
+7. **Honest claims.** Never claim Linux container throttling replicates Android OEM thermal throttling or real Android OOM tab kills. TBT and scripted click-to-paint are lab proxies for INP, not INP itself. `cpuSlowdown` is a multiplier on the host CPU, so results vary by runner speed; every report must record the environment and a CPU benchmark so this is visible.
+8. **No fabricated data.** Preset numbers are placeholders until `provenance.verified === true`. Never invent TRAI/CrUX figures or cite sources you have not been given.
+9. **Always label how shaping was done.** Every result records `shapingMethod`: `netem` | `toxiproxy` | `cdp-emulation` | `none`. CDP emulation cannot do jitter or packet loss; results using it must say so.
+
+---
+
+## 3. Roadmap
+
+| Phase | Deliverable | Status |
+|---|---|---|
+| **1** | Standalone runner CLI (see section 8). No GitHub, no database. | **CURRENT** |
+| 2 | `apps/action`: GitHub Action + idempotent PR comment (baseline via GitHub artifact/cache, no DB) | later |
+| 3 | `apps/api`: thin Fastify + Drizzle + Supabase for baselines and API keys | later |
+| 4 | `packages/analyzer`: git diff parser + Vercel AI SDK + Zod validation | later |
+| 5 | Razorpay billing + landing page, then trend dashboard | later |
+
+**Only work on the CURRENT step of the CURRENT phase unless told otherwise.**
+
+### Deliberately cut or deferred (do NOT build or install)
+- Turborepo (plain pnpm workspaces)
+- BullMQ / Valkey / any job queue (audits run in customer CI)
+- Kubernetes, Kafka, microservices
+- Python + DuckDB data pipeline (presets are hand-authored for now)
+- Web dashboard until Phase 5
+- IDE extensions, district-level network selectors, physical device farms, multi-tenant admin UI, GitHub App (use API key later)
+
+These may be added later when a real need appears. Do not pre-build them.
+
+---
+
+## 4. Tech stack
+
+TypeScript-first, Node LTS (24), pnpm workspaces. Python is not used in v1.
+
+| Layer | Technology |
+|---|---|
+| Monorepo | pnpm workspaces (no Turborepo) |
+| Browser | Playwright (Chromium), exact pinned version + matching `mcr.microsoft.com/playwright` image tag |
+| Network shaping | `@sitespeed.io/throttle` (`tc netem`). Verify in the installed version's docs which of latency, jitter, and packet loss it supports; if jitter/loss are not supported, call `tc netem` directly. Fallbacks: Toxiproxy, then CDP `Network.emulateNetworkConditions` (labelled) |
+| CPU throttling | CDP `Emulation.setCPUThrottlingRate` |
+| Memory/CPU caps | Docker `--memory`, `--cpus` |
+| Metrics | `PerformanceObserver` (LCP, longtask), `web-vitals`, CDP `Performance.getMetrics`, CDP Network / HAR |
+| Media | CDP `Page.startScreencast` + `ffmpeg` |
+| CLI | `commander` or `citty` (pick one, ask first), Zod for validation |
+| Tests | Vitest |
+
+Later phases (not now): `@actions/core`, `@octokit/rest`, Fastify, Drizzle, Supabase, Vercel AI SDK.
+
+---
+
+## 5. Repository structure (Phase 1)
+
+```text
+vitaltest/
+├── CONTEXT.md
+├── README.md
+├── packages/
+│   ├── presets/       # Step 1.1: Zod-validated preset JSON
+│   └── runner/        # Steps 1.2-1.5: Playwright harness + CLI
+├── fixtures/
+│   └── site/          # tiny deterministic test site (static server)
+├── docker/
+│   └── runner.Dockerfile
+├── pnpm-workspace.yaml
+└── tsconfig.base.json
+```
+
+Create only what the current step needs. `apps/` appears in Phase 2+.
+
+---
+
+## 6. Engineering conventions
+
+- `strict: true`, `noUncheckedIndexedAccess: true`, ESM.
+- **Pin exact dependency versions** (no `^` or `~`). Pin Playwright and its Docker base image together.
+- Validate ALL external input with Zod: CLI flags, preset JSON, flow files, and (later) API payloads and LLM output.
+- `packages/runner` must stay decoupled from GitHub and any database. It reads presets ONLY via `loadPreset()` from `@vitaltest/presets`.
+- Pure functions for aggregation (median, spread, frame selection) with unit tests. Browser-dependent code is thin and isolated.
+- `tc netem` needs `--cap-add=NET_ADMIN`, `iproute2` in the image, and the `ifb` kernel module on the host. It is NOT reliably available on Windows/WSL2, macOS Docker, or sandboxed IDE terminals. **Never claim netem works without having run it on real Linux.** Steps that need Linux say so, and the human verifies them.
+- Never hardcode or log secrets. Environment variables only; `.env.example` with placeholders.
+- (Later) PR comments are idempotent via hidden marker `<!-- vitaltest-pr-report -->`; AI hints referencing a file not in the PR's `git diff` are programmatically rejected; hosted URL endpoints need an SSRF guard (block private/loopback/link-local ranges after DNS resolution).
+
+---
+
+## 7. Rules for the coding agent
+
+1. **Plan first.** Show a short plan (files to create or change) before writing code.
+2. **Stay in scope.** Do exactly what the prompt asks, in the current step. No bonus features, no extra packages, no refactors of unrelated files.
+3. **Ask before adding dependencies** not listed here, and say why.
+4. **Every task ends with acceptance checks** the human can run. Run them yourself and report the REAL output. Never say "done" without running them.
+5. **Do not fabricate.** If you cannot verify something (a metric, a library API, whether netem works, a data source), say so plainly.
+6. **Report honestly.** If a test fails, a step was skipped, or something was mocked, say it explicitly.
+7. **Small commits.** One logical change at a time.
+8. **Boring, readable code.** No clever abstractions the project does not need yet.
+9. If a requirement here seems wrong or risky, flag it and propose an alternative instead of silently deviating.
+
+---
+
+## 8. Phase 1 — Standalone runner CLI
+
+### Goal
+```
+vitaltest run --flow <file.json> | --url <url>  --preset <name>  [--passes 3] [--out ./out] [--shaping auto|netem|cdp|none]
+```
+Runs a page or a multi-step flow under a preset's network/CPU limits, does N passes (default 3), and writes median metrics, spread, raw per-pass data, HAR, and a 5-frame filmstrip. No GitHub, no database.
+
+### Flow file format (Zod-validated JSON)
+```json
+{
+  "name": "search-and-add-to-cart",
+  "steps": [
+    { "type": "goto", "url": "http://localhost:4173/" },
+    { "type": "fill", "selector": "#search", "value": "shoes" },
+    { "type": "click", "selector": "#search-btn", "measure": "search" },
+    { "type": "click", "selector": ".add-to-cart", "measure": "add-to-cart" }
+  ]
+}
+```
+Step types for v1: `goto`, `click`, `fill`, `waitForSelector`. `measure` on a click records click-to-paint for that step. `--url` is shorthand for a one-step `goto` flow.
+
+### Metric definitions (document these in code comments and in the output)
+- **LCP:** via `PerformanceObserver` (`largest-contentful-paint`), last entry before the page settles.
+- **TBT:** sum of `(duration − 50ms)` over `longtask` entries after FCP. Lab approximation; differs slightly from Lighthouse's FCP-to-TTI window. Say so.
+- **Click-to-paint (scripted):** time from click dispatch to the next presented frame after the click (double `requestAnimationFrame`) once the resulting DOM change/network activity has settled. A lab proxy for INP, not INP.
+- **JS heap peak (MB):** max `JSHeapUsedSize` from periodic CDP `Performance.getMetrics` sampling. Note the sampling interval; a peak between samples can be missed.
+- **Total transferred (KB):** encoded bytes from CDP network events / HAR.
+
+### Output (`--out` directory)
+- `results.json` (Zod-schema'd): per-metric `median`, `min`, `max`, `values[]` (one per pass), `cv` (stdev/mean); a per-pass `unstable` flag when spread is high.
+- `pass-1.har`, `pass-2.har`, `pass-3.har`
+- `filmstrip.webp` (or `.jpg`): 5 frames at 1s, 3s, 5s, 7s, 9s
+- `environment` block inside `results.json`: preset name + version, `shapingMethod`, Chromium/Playwright/Node versions, host CPU model and core count, and a fixed-workload **CPU benchmark time (ms)** measured on the same machine in the same run.
+
+### Steps (do ONE at a time; only the CURRENT one)
+
+**1.1 — CURRENT: scaffold + `packages/presets`**
+Zod `PresetSchema` (schemaVersion 1; `network{downloadKbps, uploadKbps, rttMs, jitterMs, packetLossPct}`, `device{cpuSlowdown, memoryMb, cpus}`, `provenance{source, notes, verified}`), three placeholder presets (`tier2-jio-peak`, `tier3-patchy-4g`, `budget-android-floor`), `listPresets()`, `loadPreset()`, Vitest tests, `run show-preset <name>` CLI.
+Done: `pnpm install && pnpm typecheck && pnpm test` pass; `run show-preset tier3-patchy-4g` prints valid JSON; `run show-preset nonexistent` exits non-zero listing valid names.
+
+**1.2 — runner core (works on ANY OS, CDP emulation only)**
+`packages/runner`: Playwright harness, flow loader, metric collection, N-pass aggregation (median/min/max/cv), HAR, environment block, CPU benchmark, `fixtures/site` test site (static server with one heavy asset, a search box, and buttons). Shaping via CDP emulation, labelled `cdp-emulation`.
+Done: `vitaltest run --flow fixtures/flows/basic.json --preset tier3-patchy-4g` produces `results.json` that passes its own Zod schema; aggregation unit tests pass; heavier fixture variants show measurably worse LCP than the light one.
+
+**1.3 — Docker + kernel shaping (LINUX ONLY, human verifies)**
+`docker/runner.Dockerfile` (pinned Playwright image + `iproute2` + ffmpeg), netem shaping wrapper, graceful fallback to CDP with a labelled `shapingMethod`.
+Done: on a real Linux host, a run with `--shaping netem` records `shapingMethod: "netem"` and shows clearly slower results than `--shaping none`. Agent must state that it could not verify netem if it has no Linux access.
+
+**1.4 — filmstrip**
+Screencast frames via CDP, select the frame at or before each of 1/3/5/7/9s (screencast only emits on visual change), stitch with ffmpeg into one compressed image.
+Done: `filmstrip.webp` exists, has 5 frames, is small (target under ~300 KB), and frame selection is unit-tested.
+
+**1.5 — flakiness harness + Phase 1 exit report**
+`vitaltest flake --flow ... --preset ... --runs 20` runs the same flow repeatedly and prints a table of mean, median, stdev, cv, min, max per metric.
+Done: harness runs; human reviews variance. **Initial target (a guess, adjust with data):** LCP cv under ~10% on the fixture under netem in Docker. If not met, report it honestly and propose mitigations (more passes, CPU-benchmark normalization). Do not hide variance.
+
+### Phase 1 exit criteria
+A developer can point the CLI at a real multi-step flow, get trustworthy median metrics with visible spread, a filmstrip, and an honest environment record. If variance is too high to trust, Phase 2 does not start until that is addressed.
+
+---
+
+## 9. Current focus
+
+**Step 1.1.** Design it so Step 1.2 can consume it unchanged (the runner reads presets only through `loadPreset()`).
