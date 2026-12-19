@@ -38,154 +38,173 @@ declare global {
  *   Sum of max(0, duration - 50) over longtask entries with startTime >= FCP.
  *   Differs slightly from Lighthouse's FCP-to-TTI window.
  */
-export async function installInPageCollector(
-  context: BrowserContext
-): Promise<void> {
-  await context.addInitScript(() => {
-    let lcpMs: number | null = null;
-    let fcpMs: number | null = null;
-    const longTasks: { startTime: number; duration: number }[] = [];
-    const warnings: string[] = [];
+/**
+ * Plain JS string passed to context.addInitScript so tsx/esbuild cannot inject
+ * helper calls like `__name(...)` into browser-evaluated functions.
+ */
+const IN_PAGE_COLLECTOR_SCRIPT = String.raw`
+(function () {
+  var lcpMs = null;
+  var fcpMs = null;
+  var longTasks = [];
+  var warnings = [];
 
-    try {
-      const lcpObserver = new PerformanceObserver((list) => {
-        const entries = list.getEntries();
-        const last = entries[entries.length - 1];
-        if (last) {
-          lcpMs = last.startTime;
+  try {
+    var lcpObserver = new PerformanceObserver(function (list) {
+      var entries = list.getEntries();
+      var last = entries[entries.length - 1];
+      if (last) {
+        lcpMs = last.startTime;
+      }
+    });
+    lcpObserver.observe({ type: "largest-contentful-paint", buffered: true });
+  } catch (e) {
+    warnings.push("largest-contentful-paint PerformanceObserver unsupported");
+  }
+
+  try {
+    var paintObserver = new PerformanceObserver(function (list) {
+      var entries = list.getEntries();
+      for (var i = 0; i < entries.length; i += 1) {
+        if (entries[i].name === "first-contentful-paint") {
+          fcpMs = entries[i].startTime;
         }
-      });
-      lcpObserver.observe({ type: "largest-contentful-paint", buffered: true });
-    } catch {
-      warnings.push("largest-contentful-paint PerformanceObserver unsupported");
-    }
+      }
+    });
+    paintObserver.observe({ type: "paint", buffered: true });
+  } catch (e) {
+    warnings.push("paint PerformanceObserver unsupported");
+  }
 
-    try {
-      const paintObserver = new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) {
-          if (entry.name === "first-contentful-paint") {
-            fcpMs = entry.startTime;
+  try {
+    var longTaskObserver = new PerformanceObserver(function (list) {
+      var entries = list.getEntries();
+      for (var i = 0; i < entries.length; i += 1) {
+        longTasks.push({
+          startTime: entries[i].startTime,
+          duration: entries[i].duration,
+        });
+      }
+    });
+    longTaskObserver.observe({ type: "longtask", buffered: true });
+  } catch (e) {
+    warnings.push("longtask PerformanceObserver unsupported");
+  }
+
+  var pendingClicks = new Map();
+
+  window.__vitaltest = {
+    armClickMeasure: function (label, timeoutMs) {
+      var promise = new Promise(function (resolve) {
+        var clickTime = null;
+        var settled = false;
+        var timeoutId = null;
+
+        function cleanup() {
+          document.removeEventListener("click", onClick, true);
+          observer.disconnect();
+          if (timeoutId !== null) {
+            clearTimeout(timeoutId);
+            timeoutId = null;
           }
         }
-      });
-      paintObserver.observe({ type: "paint", buffered: true });
-    } catch {
-      warnings.push("paint PerformanceObserver unsupported");
-    }
 
-    try {
-      const longTaskObserver = new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) {
-          longTasks.push({ startTime: entry.startTime, duration: entry.duration });
-        }
-      });
-      longTaskObserver.observe({ type: "longtask", buffered: true });
-    } catch {
-      warnings.push("longtask PerformanceObserver unsupported");
-    }
-
-    const pendingClicks = new Map<string, Promise<ClickMeasureResult>>();
-
-    window.__vitaltest = {
-      armClickMeasure(label: string, timeoutMs: number): void {
-        const promise = new Promise<ClickMeasureResult>((resolve) => {
-          let clickTime: number | null = null;
-          let settled = false;
-          let timeoutId: ReturnType<typeof setTimeout> | null = null;
-
-          const cleanup = () => {
-            document.removeEventListener("click", onClick, true);
-            observer.disconnect();
-            if (timeoutId !== null) {
-              clearTimeout(timeoutId);
-              timeoutId = null;
-            }
-          };
-
-          const observer = new MutationObserver(() => {
-            if (settled || clickTime === null) return;
-            settled = true;
-            const dispatchTs = clickTime;
-            cleanup();
-            requestAnimationFrame(() => {
-              requestAnimationFrame(() => {
-                resolve({
-                  durationMs: performance.now() - dispatchTs,
-                  warning: null,
-                });
+        var observer = new MutationObserver(function () {
+          if (settled || clickTime === null) return;
+          settled = true;
+          var dispatchTs = clickTime;
+          cleanup();
+          requestAnimationFrame(function () {
+            requestAnimationFrame(function () {
+              resolve({
+                durationMs: performance.now() - dispatchTs,
+                warning: null,
               });
             });
           });
-
-          const onClick = () => {
-            if (clickTime !== null) return;
-            clickTime = performance.now();
-            document.removeEventListener("click", onClick, true);
-            timeoutId = setTimeout(() => {
-              if (settled) return;
-              settled = true;
-              cleanup();
-              resolve({
-                durationMs: null,
-                warning: `Click "${label}": no DOM mutation occurred within ${timeoutMs}ms after click dispatch`,
-              });
-            }, timeoutMs);
-          };
-
-          document.addEventListener("click", onClick, true);
-          observer.observe(document.documentElement, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            characterData: true,
-          });
         });
 
-        pendingClicks.set(label, promise);
-      },
-
-      async awaitClickMeasure(label: string): Promise<ClickMeasureResult> {
-        const promise = pendingClicks.get(label);
-        pendingClicks.delete(label);
-        if (!promise) {
-          return {
-            durationMs: null,
-            warning: `Click "${label}": measurement was not armed before click`,
-          };
+        function onClick() {
+          if (clickTime !== null) return;
+          clickTime = performance.now();
+          document.removeEventListener("click", onClick, true);
+          timeoutId = setTimeout(function () {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve({
+              durationMs: null,
+              warning:
+                'Click "' +
+                label +
+                '": no DOM mutation occurred within ' +
+                timeoutMs +
+                "ms after click dispatch",
+            });
+          }, timeoutMs);
         }
-        return promise;
-      },
 
-      getMetrics(): InPageMetrics {
-        let tbtMs: number | null = null;
-        let longTaskCount = 0;
-        const localWarnings = [...warnings];
+        document.addEventListener("click", onClick, true);
+        observer.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          characterData: true,
+        });
+      });
 
-        if (fcpMs === null) {
-          localWarnings.push(
-            "FCP was not recorded; TBT could not be computed after FCP"
-          );
-        } else {
-          let totalBlocking = 0;
-          for (const task of longTasks) {
-            if (task.startTime >= fcpMs) {
-              longTaskCount += 1;
-              totalBlocking += Math.max(0, task.duration - 50);
-            }
+      pendingClicks.set(label, promise);
+    },
+
+    awaitClickMeasure: function (label) {
+      var promise = pendingClicks.get(label);
+      pendingClicks.delete(label);
+      if (!promise) {
+        return Promise.resolve({
+          durationMs: null,
+          warning: 'Click "' + label + '": measurement was not armed before click',
+        });
+      }
+      return promise;
+    },
+
+    getMetrics: function () {
+      var tbtMs = null;
+      var longTaskCount = 0;
+      var localWarnings = warnings.slice();
+
+      if (fcpMs === null) {
+        localWarnings.push(
+          "FCP was not recorded; TBT could not be computed after FCP"
+        );
+      } else {
+        var totalBlocking = 0;
+        for (var i = 0; i < longTasks.length; i += 1) {
+          var task = longTasks[i];
+          if (task.startTime >= fcpMs) {
+            longTaskCount += 1;
+            totalBlocking += Math.max(0, task.duration - 50);
           }
-          tbtMs = totalBlocking;
         }
+        tbtMs = totalBlocking;
+      }
 
-        return {
-          lcpMs,
-          fcpMs,
-          tbtMs,
-          longTaskCount,
-          warnings: localWarnings,
-        };
-      },
-    };
-  });
+      return {
+        lcpMs: lcpMs,
+        fcpMs: fcpMs,
+        tbtMs: tbtMs,
+        longTaskCount: longTaskCount,
+        warnings: localWarnings,
+      };
+    },
+  };
+})();
+`;
+
+export async function installInPageCollector(
+  context: BrowserContext
+): Promise<void> {
+  await context.addInitScript(IN_PAGE_COLLECTOR_SCRIPT);
 }
 
 export async function armClickMeasure(page: Page, label: string): Promise<void> {

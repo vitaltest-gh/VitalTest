@@ -128,22 +128,18 @@ function renderHtml(weight, delayMs) {
         const schedule = () => {
           if (scheduled) return;
           scheduled = true;
-          setTimeout(runBusyLoop, 0);
+          // Wait one animation frame after FCP so the long task starts strictly after FCP.
+          requestAnimationFrame(() => setTimeout(runBusyLoop, 0));
         };
-        try {
-          const observer = new PerformanceObserver((list) => {
-            for (const entry of list.getEntries()) {
-              if (entry.name === "first-contentful-paint") {
-                observer.disconnect();
-                schedule();
-              }
+        const observer = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            if (entry.name === "first-contentful-paint") {
+              observer.disconnect();
+              schedule();
             }
-          });
-          observer.observe({ type: "paint", buffered: true });
-        } catch {
-          // Fallback below
-        }
-        setTimeout(schedule, 50);
+          }
+        });
+        observer.observe({ type: "paint", buffered: true });
       }
 
       let cartCount = 0;
