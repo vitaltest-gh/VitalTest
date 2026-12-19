@@ -1,0 +1,260 @@
+import http from "node:http";
+import { pathToFileURL } from "node:url";
+
+const WEIGHT_CONFIG = {
+  light: { width: 64, height: 64, busyLoopMs: 0, label: "light (~12 KB BMP, 0 ms busy loop)" },
+  medium: { width: 300, height: 300, busyLoopMs: 120, label: "medium (~264 KB BMP, 120 ms busy loop)" },
+  heavy: { width: 600, height: 584, busyLoopMs: 300, label: "heavy (~1.0 MB BMP, 300 ms busy loop)" },
+};
+
+function mulberry32(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Generates an uncompressed 24-bit BMP filled with deterministic seeded PRNG bytes.
+ * Because the bytes are pseudo-random and served without Content-Encoding,
+ * transfer size faithfully reflects the configured weight.
+ */
+function buildDeterministicBmp(width, height, seed) {
+  const rowSize = Math.ceil((width * 3) / 4) * 4;
+  const pixelBytes = rowSize * height;
+  const fileSize = 54 + pixelBytes;
+  const buf = Buffer.allocUnsafe(fileSize);
+
+  // BITMAPFILEHEADER (14 bytes)
+  buf.write("BM", 0, "ascii");
+  buf.writeUInt32LE(fileSize, 2);
+  buf.writeUInt32LE(0, 6);
+  buf.writeUInt32LE(54, 10);
+
+  // BITMAPINFOHEADER (40 bytes)
+  buf.writeUInt32LE(40, 14);
+  buf.writeInt32LE(width, 18);
+  buf.writeInt32LE(height, 22);
+  buf.writeUInt16LE(1, 26); // planes
+  buf.writeUInt16LE(24, 28); // bpp
+  buf.writeUInt32LE(0, 30); // BI_RGB (uncompressed)
+  buf.writeUInt32LE(pixelBytes, 34);
+  buf.writeInt32LE(2835, 38);
+  buf.writeInt32LE(2835, 42);
+  buf.writeUInt32LE(0, 46);
+  buf.writeUInt32LE(0, 50);
+
+  const rand = mulberry32(seed);
+  for (let i = 54; i < fileSize; i += 1) {
+    buf[i] = Math.floor(rand() * 256);
+  }
+  return buf;
+}
+
+const bmpCache = new Map();
+
+function getHeroBmp(weight) {
+  if (!bmpCache.has(weight)) {
+    const cfg = WEIGHT_CONFIG[weight];
+    const seed = weight === "light" ? 101 : weight === "medium" ? 202 : 303;
+    bmpCache.set(weight, buildDeterministicBmp(cfg.width, cfg.height, seed));
+  }
+  return bmpCache.get(weight);
+}
+
+function parseWeight(raw, fallback) {
+  if (raw === "light" || raw === "medium" || raw === "heavy") {
+    return raw;
+  }
+  return fallback;
+}
+
+function renderHtml(weight, delayMs) {
+  const cfg = WEIGHT_CONFIG[weight];
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VitalTest Fixture (${weight})</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 16px; color: #111; }
+    .hero { display: block; width: 320px; height: 240px; object-fit: cover; border: 1px solid #ccc; margin: 12px 0; }
+    .row { display: flex; gap: 8px; margin-bottom: 12px; align-items: center; }
+    .card { border: 1px solid #ddd; padding: 8px 12px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+  </style>
+</head>
+<body>
+  <h1>VitalTest Storefront Fixture</h1>
+  <p>Profile: ${cfg.label} | Cart items: <strong id="cart-count">0</strong></p>
+
+  <img
+    id="hero-img"
+    class="hero"
+    src="/assets/hero.bmp?weight=${weight}"
+    alt="Fixture hero banner"
+    width="320"
+    height="240"
+  />
+
+  <div class="row">
+    <input id="search" type="text" placeholder="Search products..." />
+    <button id="search-btn" type="button">Search</button>
+  </div>
+
+  <div id="results" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      const busyLoopMs = ${cfg.busyLoopMs};
+      const defaultDelayMs = ${delayMs};
+
+      // Run deliberate main-thread work after FCP so TBT captures it cleanly.
+      function runBusyLoop() {
+        if (busyLoopMs <= 0) return;
+        const end = performance.now() + busyLoopMs;
+        let acc = 0;
+        while (performance.now() < end) {
+          acc = (acc + Math.sqrt(acc + 1)) % 100000;
+        }
+        window.__vitaltestBusyAcc = acc;
+      }
+
+      if (busyLoopMs > 0) {
+        let scheduled = false;
+        const schedule = () => {
+          if (scheduled) return;
+          scheduled = true;
+          setTimeout(runBusyLoop, 0);
+        };
+        try {
+          const observer = new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) {
+              if (entry.name === "first-contentful-paint") {
+                observer.disconnect();
+                schedule();
+              }
+            }
+          });
+          observer.observe({ type: "paint", buffered: true });
+        } catch {
+          // Fallback below
+        }
+        setTimeout(schedule, 50);
+      }
+
+      let cartCount = 0;
+      const cartEl = document.getElementById("cart-count");
+      const resultsEl = document.getElementById("results");
+      const searchInput = document.getElementById("search");
+      const searchBtn = document.getElementById("search-btn");
+
+      searchBtn.addEventListener("click", async () => {
+        const q = encodeURIComponent(searchInput.value || "");
+        const res = await fetch("/api/search?q=" + q + "&delay=" + defaultDelayMs);
+        const data = await res.json();
+        resultsEl.innerHTML = "";
+        for (const item of data.items) {
+          const card = document.createElement("div");
+          card.className = "card";
+          const title = document.createElement("span");
+          title.textContent = item.title + " - Rs. " + item.price;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "add-to-cart";
+          btn.textContent = "Add to cart";
+          btn.addEventListener("click", () => {
+            cartCount += 1;
+            cartEl.textContent = String(cartCount);
+          });
+          card.appendChild(title);
+          card.appendChild(btn);
+          resultsEl.appendChild(card);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+export function createFixtureServer(options = {}) {
+  const defaultDelayMs =
+    options.delayMs ?? Number.parseInt(process.env.SEARCH_DELAY_MS ?? "150", 10);
+  const defaultWeight = parseWeight(
+    options.defaultWeight ?? process.env.FIXTURE_WEIGHT,
+    "light"
+  );
+
+  return http.createServer((req, res) => {
+    const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+
+    if (reqUrl.pathname === "/") {
+      const weight = parseWeight(reqUrl.searchParams.get("weight"), defaultWeight);
+      const html = renderHtml(weight, defaultDelayMs);
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(html);
+      return;
+    }
+
+    if (reqUrl.pathname === "/assets/hero.bmp") {
+      const weight = parseWeight(reqUrl.searchParams.get("weight"), defaultWeight);
+      const buf = getHeroBmp(weight);
+      res.writeHead(200, {
+        "Content-Type": "image/bmp",
+        "Content-Length": String(buf.length),
+        "Cache-Control": "no-store",
+      });
+      res.end(buf);
+      return;
+    }
+
+    if (reqUrl.pathname === "/api/search") {
+      const query = (reqUrl.searchParams.get("q") ?? "").trim() || "item";
+      const parsedDelay = Number.parseInt(
+        reqUrl.searchParams.get("delay") ?? String(defaultDelayMs),
+        10
+      );
+      const delayMs = Number.isFinite(parsedDelay) && parsedDelay >= 0 ? parsedDelay : defaultDelayMs;
+
+      setTimeout(() => {
+        const payload = JSON.stringify({
+          query,
+          items: [
+            { id: `${query}-1`, title: `Budget ${query} Pro`, price: 799 },
+            { id: `${query}-2`, title: `Classic ${query} Lite`, price: 499 },
+            { id: `${query}-3`, title: `Everyday ${query} Max`, price: 1199 },
+          ],
+        });
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        res.end(payload);
+      }, delayMs);
+      return;
+    }
+
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Not found");
+  });
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  return import.meta.url === pathToFileURL(process.argv[1]).href;
+}
+
+if (isMainModule()) {
+  const port = Number.parseInt(process.env.PORT ?? "4173", 10);
+  const server = createFixtureServer();
+  server.listen(port, "127.0.0.1", () => {
+    console.log(`VitalTest fixture server listening at http://localhost:${port}`);
+  });
+}
