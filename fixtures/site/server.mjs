@@ -156,13 +156,16 @@ function renderHtml(weight, delayMs, cpuMode) {
       }
 
       // Fixed amount of deterministic CPU work (no Date.now()/performance.now() deadline)
-      // so CPU throttling measurably lengthens this task.
+      // so CPU throttling measurably lengthens this task. Records wall-clock duration
+      // around the loop on window.__vitaltestWorkDurationMs (without affecting the work).
       function runFixedCpuWork() {
         if (cpuWorkIterations <= 0) return;
+        const start = performance.now();
         let acc = 0;
         for (let i = 0; i < cpuWorkIterations; i += 1) {
           acc = (acc + Math.sqrt(acc + i + 1)) % 100000;
         }
+        window.__vitaltestWorkDurationMs = performance.now() - start;
         window.__vitaltestWorkAcc = acc;
       }
 
