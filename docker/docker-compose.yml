@@ -1,0 +1,56 @@
+services:
+  fixture:
+    build:
+      context: ..
+      dockerfile: docker/runner.Dockerfile
+    image: vitaltest-runner:1.65.2
+    entrypoint: ["node", "fixtures/site/server.mjs"]
+    environment:
+      PORT: "4173"
+    expose:
+      - "4173"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    networks:
+      - vitaltest
+
+  runner:
+    build:
+      context: ..
+      dockerfile: docker/runner.Dockerfile
+    image: vitaltest-runner:1.65.2
+    init: true
+    ipc: host
+    cap_add:
+      - NET_ADMIN
+    mem_limit: ${VITALTEST_MEMORY_MB:-2048}m
+    cpus: ${VITALTEST_CPUS:-2}
+    depends_on:
+      fixture:
+        condition: service_healthy
+    volumes:
+      - ../out:/app/out
+    networks:
+      - vitaltest
+    # Target the fixture service by container hostname (never localhost) so netem shapes eth0 traffic.
+    command:
+      - "run"
+      - "--url"
+      - "http://fixture:4173/?weight=heavy"
+      - "--preset"
+      - "${VITALTEST_PRESET:-tier3-patchy-4g}"
+      - "--passes"
+      - "${VITALTEST_PASSES:-3}"
+      - "--warmup"
+      - "${VITALTEST_WARMUP:-1}"
+      - "--shaping"
+      - "${VITALTEST_SHAPING:-netem}"
+      - "--out"
+      - "/app/out/docker"
+
+networks:
+  vitaltest:
+    driver: bridge
