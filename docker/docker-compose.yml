@@ -6,6 +6,7 @@ services:
     image: vitaltest-runner:1.65.2
     entrypoint: ["node", "fixtures/site/server.mjs"]
     environment:
+      HOST: "0.0.0.0"
       PORT: "4173"
     expose:
       - "4173"

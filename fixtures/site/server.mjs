@@ -249,8 +249,9 @@ function isMainModule() {
 
 if (isMainModule()) {
   const port = Number.parseInt(process.env.PORT ?? "4173", 10);
+  const host = process.env.HOST ?? "127.0.0.1";
   const server = createFixtureServer();
-  server.listen(port, "127.0.0.1", () => {
-    console.log(`VitalTest fixture server listening at http://localhost:${port}`);
+  server.listen(port, host, () => {
+    console.log(`VitalTest fixture server listening at http://${host}:${port}`);
   });
 }
