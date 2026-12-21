@@ -13,16 +13,31 @@ describe("shaping probe helpers", () => {
     expect(medianOf([10, 20, 30, 40])).toBe(25);
   });
 
-  it("warns when shaped RTT differs from expected by more than 25%", () => {
+  it("warns when shaped RTT differs from expected by more than max(25%, 10 ms)", () => {
+    // At expected=250 ms, 25% (62.5 ms) governs.
     const ok = evaluateShapingProbeRtt(260, 250);
     expect(ok.warning).toBeNull();
     expect(ok.rttDeltaPct).toBe(4);
 
     const high = evaluateShapingProbeRtt(350, 250);
     expect(high.warning).toContain("40.0%");
+    expect(high.warning).toContain("max(25%, 10 ms) = 62.5 ms");
 
     const low = evaluateShapingProbeRtt(10, 250);
     expect(low.warning).toContain("-96.0%");
+
+    // At expected=20 ms, the 10 ms floor governs over 25% (5 ms).
+    const lowRttWithinFloor = evaluateShapingProbeRtt(26, 20);
+    expect(lowRttWithinFloor.warning).toBeNull();
+    expect(lowRttWithinFloor.rttDeltaPct).toBe(30);
+
+    const lowRttExactFloor = evaluateShapingProbeRtt(30, 20);
+    expect(lowRttExactFloor.warning).toBeNull();
+    expect(lowRttExactFloor.rttDeltaPct).toBe(50);
+
+    const lowRttAboveFloor = evaluateShapingProbeRtt(31, 20);
+    expect(lowRttAboveFloor.warning).toContain("55.0%");
+    expect(lowRttAboveFloor.warning).toContain("max(25%, 10 ms) = 10.0 ms");
 
     const missing = evaluateShapingProbeRtt(null, 250);
     expect(missing.warning).toContain("could not measure");

@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 
 export const SHAPING_PROBE_RTT_RUNS = 5;
 export const SHAPING_PROBE_RTT_TOLERANCE_RATIO = 0.25;
+export const SHAPING_PROBE_RTT_MIN_DELTA_MS = 10;
 export const SHAPING_PROBE_TIMEOUT_MS = 10_000;
 const MIN_THROUGHPUT_PROBE_BYTES = 10_000;
 
@@ -31,7 +32,8 @@ export function medianOf(values: readonly number[]): number | null {
 export function evaluateShapingProbeRtt(
   shapedRttMs: number | null,
   expectedRttMs: number,
-  toleranceRatio: number = SHAPING_PROBE_RTT_TOLERANCE_RATIO
+  toleranceRatio: number = SHAPING_PROBE_RTT_TOLERANCE_RATIO,
+  minDeltaMs: number = SHAPING_PROBE_RTT_MIN_DELTA_MS
 ): { rttDeltaPct: number | null; warning: string | null } {
   if (shapedRttMs === null) {
     return {
@@ -42,11 +44,13 @@ export function evaluateShapingProbeRtt(
   if (expectedRttMs <= 0) {
     return { rttDeltaPct: null, warning: null };
   }
-  const deltaPct = ((shapedRttMs - expectedRttMs) / expectedRttMs) * 100;
-  if (Math.abs(deltaPct) > toleranceRatio * 100) {
+  const deltaMs = shapedRttMs - expectedRttMs;
+  const deltaPct = (deltaMs / expectedRttMs) * 100;
+  const allowedDeltaMs = Math.max(expectedRttMs * toleranceRatio, minDeltaMs);
+  if (Math.abs(deltaMs) > allowedDeltaMs) {
     return {
       rttDeltaPct: Number(deltaPct.toFixed(1)),
-      warning: `Shaped RTT (${shapedRttMs.toFixed(1)} ms) differs from preset rttMs (${expectedRttMs} ms) by ${deltaPct.toFixed(1)}% (> ${(toleranceRatio * 100).toFixed(0)}% tolerance).`,
+      warning: `Shaping probe RTT (${shapedRttMs.toFixed(1)} ms) differs from preset rttMs (${expectedRttMs} ms) by ${deltaMs.toFixed(1)} ms (${deltaPct.toFixed(1)}%, > max(${(toleranceRatio * 100).toFixed(0)}%, ${minDeltaMs} ms) = ${allowedDeltaMs.toFixed(1)} ms tolerance).`,
     };
   }
   return { rttDeltaPct: Number(deltaPct.toFixed(1)), warning: null };
