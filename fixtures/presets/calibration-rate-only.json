@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "name": "calibration-rate-only",
+  "description": "Calibration preset isolating download/upload rate shaping",
+  "network": {
+    "downloadKbps": 2500,
+    "uploadKbps": 800,
+    "rttMs": 20,
+    "jitterMs": 0,
+    "packetLossPct": 0
+  },
+  "device": {
+    "cpuSlowdown": 1,
+    "memoryMb": 2048,
+    "cpus": 2
+  },
+  "provenance": {
+    "source": "",
+    "notes": "calibration only",
+    "verified": false
+  }
+}

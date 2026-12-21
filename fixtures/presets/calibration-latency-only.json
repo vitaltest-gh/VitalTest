@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "name": "calibration-latency-only",
+  "description": "Calibration preset isolating RTT latency shaping",
+  "network": {
+    "downloadKbps": 50000,
+    "uploadKbps": 20000,
+    "rttMs": 250,
+    "jitterMs": 0,
+    "packetLossPct": 0
+  },
+  "device": {
+    "cpuSlowdown": 1,
+    "memoryMb": 2048,
+    "cpus": 2
+  },
+  "provenance": {
+    "source": "",
+    "notes": "calibration only",
+    "verified": false
+  }
+}

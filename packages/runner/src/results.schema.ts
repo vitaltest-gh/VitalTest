@@ -62,6 +62,8 @@ export const EnvironmentSchema = z.strictObject({
     schemaVersion: z.number().int().min(1),
     verified: z.boolean(),
     source: z.string(),
+    origin: z.enum(["builtin", "custom"]),
+    path: z.string().nullable(),
   }),
   shapingMethod: ShapingMethodSchema,
   shapingFallbackReason: z.string().nullable(),

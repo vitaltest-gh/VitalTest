@@ -25,6 +25,8 @@ export interface EnvironmentBlock {
     schemaVersion: number;
     verified: boolean;
     source: string;
+    origin: "builtin" | "custom";
+    path: string | null;
   };
   shapingMethod: ShapingMethod;
   shapingFallbackReason: string | null;
@@ -50,6 +52,8 @@ export interface EnvironmentBlock {
 
 export function buildEnvironmentBlock(params: {
   preset: Preset;
+  presetOrigin?: "builtin" | "custom";
+  presetPath?: string | null;
   shapingMethod: ShapingMethod;
   shapingFallbackReason: string | null;
   appliedLimits: AppliedLimits;
@@ -68,6 +72,8 @@ export function buildEnvironmentBlock(params: {
       schemaVersion: params.preset.schemaVersion,
       verified: params.preset.provenance.verified,
       source: params.preset.provenance.source,
+      origin: params.presetOrigin ?? "builtin",
+      path: params.presetPath ?? null,
     },
     shapingMethod: params.shapingMethod,
     shapingFallbackReason: params.shapingFallbackReason,

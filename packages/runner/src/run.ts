@@ -1,7 +1,7 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright";
-import { loadPreset } from "@vitaltest/presets";
+import { loadPreset, PresetSchema, type Preset } from "@vitaltest/presets";
 import {
   aggregateMetric,
   UNSTABLE_CV_THRESHOLD,
@@ -66,12 +66,41 @@ export const METRIC_DEFINITIONS = {
 
 export interface RunOptions {
   flow: Flow;
-  presetName: string;
+  presetName?: string;
+  presetFile?: string;
   passes: number;
   warmupPasses?: number;
   outDir: string;
   shaping: "auto" | "cdp" | "none" | "netem";
   allowHostShaping?: boolean;
+}
+
+export function loadPresetFile(filePath: string): Preset {
+  let content: string;
+  try {
+    content = readFileSync(filePath, "utf8");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to read preset file "${filePath}": ${message}`);
+  }
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(content);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Invalid JSON in preset file "${filePath}": ${message}`);
+  }
+
+  const result = PresetSchema.safeParse(parsedJson);
+  if (!result.success) {
+    const issues = result.error.issues
+      .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
+      .join("; ");
+    throw new Error(`Invalid preset file "${filePath}": ${issues}`);
+  }
+
+  return result.data;
 }
 
 const OOM_ERROR_RE =
@@ -89,7 +118,18 @@ function getFirstGotoUrl(flow: Flow): string | null {
 }
 
 export async function runVitaltest(options: RunOptions): Promise<Results> {
-  const preset = loadPreset(options.presetName);
+  if (Boolean(options.presetName) === Boolean(options.presetFile)) {
+    throw new Error(
+      "Provide exactly one of presetName (--preset) or presetFile (--preset-file)."
+    );
+  }
+  const presetOrigin: "builtin" | "custom" = options.presetFile
+    ? "custom"
+    : "builtin";
+  const presetPath: string | null = options.presetFile ?? null;
+  const preset = options.presetFile
+    ? loadPresetFile(options.presetFile)
+    : loadPreset(options.presetName!);
   const outDir = resolve(options.outDir);
   mkdirSync(outDir, { recursive: true });
 
@@ -526,6 +566,8 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
 
   const environment = buildEnvironmentBlock({
     preset,
+    presetOrigin,
+    presetPath,
     shapingMethod: recordedShapingMethod,
     shapingFallbackReason,
     appliedLimits,

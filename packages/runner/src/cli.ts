@@ -1,22 +1,7 @@
 import { Command } from "commander";
-import { z } from "zod";
+import { RunCliOptionsSchema } from "./cliOptions.js";
 import { loadFlow, urlToFlow } from "./flow/schema.js";
 import { runVitaltest } from "./run.js";
-
-const RunCliOptionsSchema = z
-  .strictObject({
-    flow: z.string().min(1).optional(),
-    url: z.string().min(1).optional(),
-    preset: z.string().min(1),
-    passes: z.coerce.number().int().min(1).max(100),
-    warmup: z.coerce.number().int().min(0).max(20),
-    out: z.string().min(1),
-    shaping: z.enum(["auto", "netem", "cdp", "none"]),
-    allowHostShaping: z.boolean().optional(),
-  })
-  .refine((opts) => Boolean(opts.flow) !== Boolean(opts.url), {
-    message: "Provide exactly one of --flow <file.json> or --url <url>.",
-  });
 
 const program = new Command();
 
@@ -30,7 +15,8 @@ program
   .description("Run a flow or URL under a preset's network and CPU constraints")
   .option("--flow <file>", "Path to a flow JSON file")
   .option("--url <url>", "URL to measure (shorthand for a one-step goto flow)")
-  .requiredOption("--preset <name>", "Preset name from @vitaltest/presets")
+  .option("--preset <name>", "Preset name from @vitaltest/presets")
+  .option("--preset-file <path>", "Path to a custom preset JSON file (mutually exclusive with --preset)")
   .option("--passes <number>", "Number of cold-cache passes", "3")
   .option("--warmup <number>", "Number of discarded warmup passes before measured passes", "1")
   .option("--out <dir>", "Output directory for results.json and HAR files", "./out")
@@ -53,6 +39,7 @@ program
       const results = await runVitaltest({
         flow,
         presetName: opts.preset,
+        presetFile: opts.presetFile,
         passes: opts.passes,
         warmupPasses: opts.warmup,
         outDir: opts.out,
@@ -64,7 +51,11 @@ program
         val === null ? "null" : `${val.toFixed(1)} ${unit}`;
 
       console.log(`VitalTest completed (${results.passCount} pass(es), ${results.warmupPasses} warmup) -> ${opts.out}/results.json`);
-      console.log(`  Preset:      ${results.environment.preset.name} (verified: ${results.environment.preset.verified})`);
+      const presetOrigin =
+        results.environment.preset.origin === "custom"
+          ? `custom: ${results.environment.preset.path}`
+          : "builtin";
+      console.log(`  Preset:      ${results.environment.preset.name} (${presetOrigin}, verified: ${results.environment.preset.verified})`);
       console.log(`  Shaping:     ${results.environment.shapingMethod}`);
       if (results.environment.shapingFallbackReason) {
         console.log(`  Fallback:    ${results.environment.shapingFallbackReason}`);
