@@ -167,17 +167,22 @@ Done: `pnpm install && pnpm typecheck && pnpm test` pass; `run show-preset tier3
 `packages/runner`: Playwright harness, flow loader, metric collection, N-pass aggregation (median/min/max/cv), HAR, environment block, CPU benchmark, `fixtures/site` test site (static server with one heavy asset, a search box, and buttons). Shaping via CDP emulation, labelled `cdp-emulation`.
 Done: `vitaltest run --flow fixtures/flows/basic.json --preset tier3-patchy-4g` produces `results.json` that passes its own Zod schema; aggregation unit tests pass; heavier fixture variants show measurably worse LCP than the light one.
 
-**1.3 — Docker + kernel shaping (LINUX ONLY, human verifies)**
-`docker/runner.Dockerfile` (pinned Playwright image + `iproute2` + ffmpeg), netem shaping wrapper, graceful fallback to CDP with a labelled `shapingMethod`.
+**1.3 — Docker + kernel shaping (IN PROGRESS — Linux verified, CPU throttling flake open)**
+`docker/runner.Dockerfile` (pinned Playwright image + pinned Node `24.23.0` + `iproute2` + ffmpeg), netem shaping wrapper, graceful fallback to CDP with a labelled `shapingMethod`.
 Done: on a real Linux host, a run with `--shaping netem` records `shapingMethod: "netem"` and shows clearly slower results than `--shaping none`. Agent must state that it could not verify netem if it has no Linux access.
 
-**1.4 — filmstrip**
-Screencast frames via CDP, select the frame at or before each of 1/3/5/7/9s (screencast only emits on visual change), stitch with ffmpeg into one compressed image.
-Done: `filmstrip.webp` exists, has 5 frames, is small (target under ~300 KB), and frame selection is unit-tested.
+Known verified limitations (Step 1.3):
+- Under 3% packet loss (`tier3-patchy-4g`) with `netem`, LCP varied `6.48 s – 18.60 s` across 3 passes (`cv = 0.450`) on a deterministic fixture. Lossy presets are not suitable for median diffing. Current loss values are unverified placeholder assumptions (the updated TRAI MySpeed app states it measures latency, jitter, and packet loss, while legacy `data.gov.in` CSV exports only document throughput and signal strength; actual published export schemas have not yet been verified).
+- CDP `Emulation.setCPUThrottlingRate({ rate: 4 })` generally scales fixed work's wall-clock time ~3–7x (often ~3–3.5x), but in Chromium 159.0.8154.6 it intermittently drops to ~1x on fresh browser contexts (seen in both `chromium_headless_shell` and full Chromium). Chromium's `longtask` durations (hence TBT) are also noisy under throttling for single short tasks.
+- The shaping probe's `achievedDownloadKbps` reads low on short transfers at high RTT (TCP slow start).
 
-**1.5 — flakiness harness + Phase 1 exit report**
+**1.4 — flakiness harness + variance analysis**
 `vitaltest flake --flow ... --preset ... --runs 20` runs the same flow repeatedly and prints a table of mean, median, stdev, cv, min, max per metric.
 Done: harness runs; human reviews variance. **Initial target (a guess, adjust with data):** LCP cv under ~10% on the fixture under netem in Docker. If not met, report it honestly and propose mitigations (more passes, CPU-benchmark normalization). Do not hide variance.
+
+**1.5 — filmstrip**
+Screencast frames via CDP, select the frame at or before each of 1/3/5/7/9s (screencast only emits on visual change), stitch with ffmpeg into one compressed image.
+Done: `filmstrip.webp` exists, has 5 frames, is small (target under ~300 KB), and frame selection is unit-tested.
 
 ### Phase 1 exit criteria
 A developer can point the CLI at a real multi-step flow, get trustworthy median metrics with visible spread, a filmstrip, and an honest environment record. If variance is too high to trust, Phase 2 does not start until that is addressed.
@@ -186,4 +191,4 @@ A developer can point the CLI at a real multi-step flow, get trustworthy median 
 
 ## 9. Current focus
 
-**Step 1.2 complete.** `packages/runner` core with CDP emulation (`shapingMethod: "cdp-emulation"`), HAR reconciliation, warmup passes, stability spread floors, `fixtures/site`, and the `vitaltest run` CLI are done. Next: Step 1.3 (Docker + kernel shaping).
+**Step 1.2 complete; Step 1.3 verification open (not marked done).** Docker + `tc netem` shaping, cleanup, fallback, `--preset-file`, and both calibration presets are verified on Linux with pinned Node `24.23.0`, **but** the `?cpu=work` 5-in-a-row browser test failed intermittently due to Chromium 159 `Emulation.setCPUThrottlingRate({ rate: 4 })` occasionally running near 1x on fresh contexts. Next after user decision on Step 1.3: Step 1.4 (flakiness harness), then Step 1.5 (filmstrip).
