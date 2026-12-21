@@ -130,8 +130,13 @@ export interface DownloadProbeMeasurement {
 }
 
 /**
- * Downloads a known-size fixture asset (`/assets/hero.bmp?weight=heavy` when available
- * on the target origin, otherwise the target URL itself) and computes achieved kbps.
+ * Downloads a known-size fixture asset (`/assets/probe.bin` ~3 MB incompressible binary
+ * when available on the target origin, then `/assets/hero.bmp?weight=heavy`, otherwise
+ * the target URL itself) and computes achieved kbps.
+ *
+ * Note: TCP slow start biases short transfers downward, so even with a ~3 MB probe,
+ * relatively short or high-RTT transfers will still read lower than steady-state
+ * shaped bandwidth.
  */
 export async function measureDownloadThroughput(
   targetUrl: string,
@@ -139,6 +144,7 @@ export async function measureDownloadThroughput(
 ): Promise<DownloadProbeMeasurement> {
   const target = new URL(targetUrl);
   const candidateUrls = [
+    new URL("/assets/probe.bin", target.origin).toString(),
     new URL("/assets/hero.bmp?weight=heavy", target.origin).toString(),
     targetUrl,
   ];

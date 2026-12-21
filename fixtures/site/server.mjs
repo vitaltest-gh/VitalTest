@@ -7,6 +7,15 @@ const WEIGHT_CONFIG = {
   heavy: { width: 600, height: 584, busyLoopMs: 300, label: "heavy (~1.0 MB BMP, 300 ms busy loop)" },
 };
 
+// Deterministic incompressible ~3 MB download probe asset so TCP slow start has
+// more runway before throughput is calculated (short transfers still read low).
+const PROBE_ASSET_BYTES = 3 * 1024 * 1024;
+const PROBE_ASSET_SEED = 404;
+
+// Fixed iteration count for ?cpu=work (no wall-clock deadline), sized to ~100-150 ms
+// unthrottled on this Linux VM so CDP CPU throttling scales its duration.
+const CPU_WORK_ITERATIONS = 5_500_000;
+
 function mulberry32(seed) {
   let state = seed >>> 0;
   return () => {
@@ -55,6 +64,19 @@ function buildDeterministicBmp(width, height, seed) {
 }
 
 const bmpCache = new Map();
+let probeAssetCache = null;
+
+function getProbeAsset() {
+  if (!probeAssetCache) {
+    const buf = Buffer.allocUnsafe(PROBE_ASSET_BYTES);
+    const rand = mulberry32(PROBE_ASSET_SEED);
+    for (let i = 0; i < PROBE_ASSET_BYTES; i += 1) {
+      buf[i] = Math.floor(rand() * 256);
+    }
+    probeAssetCache = buf;
+  }
+  return probeAssetCache;
+}
 
 function getHeroBmp(weight) {
   if (!bmpCache.has(weight)) {
@@ -72,14 +94,22 @@ function parseWeight(raw, fallback) {
   return fallback;
 }
 
-function renderHtml(weight, delayMs) {
+function parseCpuMode(raw) {
+  return raw === "work" ? "work" : null;
+}
+
+function renderHtml(weight, delayMs, cpuMode) {
   const cfg = WEIGHT_CONFIG[weight];
+  const profileLabel =
+    cpuMode === "work"
+      ? `${cfg.label} | cpu=work (${CPU_WORK_ITERATIONS} fixed iterations)`
+      : cfg.label;
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VitalTest Fixture (${weight})</title>
+  <title>VitalTest Fixture (${weight}${cpuMode === "work" ? ", cpu=work" : ""})</title>
   <style>
     body { font-family: system-ui, sans-serif; margin: 16px; color: #111; }
     .hero { display: block; width: 320px; height: 240px; object-fit: cover; border: 1px solid #ccc; margin: 12px 0; }
@@ -89,7 +119,7 @@ function renderHtml(weight, delayMs) {
 </head>
 <body>
   <h1>VitalTest Storefront Fixture</h1>
-  <p>Profile: ${cfg.label} | Cart items: <strong id="cart-count">0</strong></p>
+  <p>Profile: ${profileLabel} | Cart items: <strong id="cart-count">0</strong></p>
 
   <img
     id="hero-img"
@@ -109,10 +139,12 @@ function renderHtml(weight, delayMs) {
 
   <script>
     (function () {
-      const busyLoopMs = ${cfg.busyLoopMs};
+      const busyLoopMs = ${cpuMode === "work" ? 0 : cfg.busyLoopMs};
+      const cpuWorkIterations = ${cpuMode === "work" ? CPU_WORK_ITERATIONS : 0};
       const defaultDelayMs = ${delayMs};
 
       // Run deliberate main-thread work after FCP so TBT captures it cleanly.
+      // Note: ?weight=medium/heavy uses a wall-clock deadline loop (kept as-is).
       function runBusyLoop() {
         if (busyLoopMs <= 0) return;
         const end = performance.now() + busyLoopMs;
@@ -123,13 +155,25 @@ function renderHtml(weight, delayMs) {
         window.__vitaltestBusyAcc = acc;
       }
 
-      if (busyLoopMs > 0) {
+      // Fixed amount of deterministic CPU work (no Date.now()/performance.now() deadline)
+      // so CPU throttling measurably lengthens this task.
+      function runFixedCpuWork() {
+        if (cpuWorkIterations <= 0) return;
+        let acc = 0;
+        for (let i = 0; i < cpuWorkIterations; i += 1) {
+          acc = (acc + Math.sqrt(acc + i + 1)) % 100000;
+        }
+        window.__vitaltestWorkAcc = acc;
+      }
+
+      if (cpuWorkIterations > 0 || busyLoopMs > 0) {
         let scheduled = false;
+        const task = cpuWorkIterations > 0 ? runFixedCpuWork : runBusyLoop;
         const schedule = () => {
           if (scheduled) return;
           scheduled = true;
           // Wait one animation frame after FCP so the long task starts strictly after FCP.
-          requestAnimationFrame(() => setTimeout(runBusyLoop, 0));
+          requestAnimationFrame(() => setTimeout(task, 0));
         };
         const observer = new PerformanceObserver((list) => {
           for (const entry of list.getEntries()) {
@@ -190,12 +234,24 @@ export function createFixtureServer(options = {}) {
 
     if (reqUrl.pathname === "/") {
       const weight = parseWeight(reqUrl.searchParams.get("weight"), defaultWeight);
-      const html = renderHtml(weight, defaultDelayMs);
+      const cpuMode = parseCpuMode(reqUrl.searchParams.get("cpu"));
+      const html = renderHtml(weight, defaultDelayMs, cpuMode);
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
       });
       res.end(html);
+      return;
+    }
+
+    if (reqUrl.pathname === "/assets/probe.bin") {
+      const buf = getProbeAsset();
+      res.writeHead(200, {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(buf.length),
+        "Cache-Control": "no-store",
+      });
+      res.end(buf);
       return;
     }
 

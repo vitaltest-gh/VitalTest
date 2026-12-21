@@ -76,4 +76,39 @@ describe.skipIf(!RUN_BROWSER)("browser smoke test (RUN_BROWSER_TESTS=1)", () => 
     expect(heavy.metrics.lcpMs.median!).toBeGreaterThan(light.metrics.lcpMs.median!);
     expect(heavy.metrics.tbtMs.median!).toBeGreaterThan(light.metrics.tbtMs.median!);
   }, 90_000);
+
+  it("scales fixed-work ?cpu=work TBT by at least 2.5x under 4x CPU throttling", async () => {
+    const unthrottled = await runVitaltest({
+      flow: {
+        name: "cpu-work-none",
+        steps: [{ type: "goto", url: `${baseUrl}/?cpu=work` }],
+      },
+      presetName: "tier3-patchy-4g",
+      passes: 1,
+      warmupPasses: 1,
+      outDir: join(tempRoot, "cpu-work-none"),
+      shaping: "none",
+    });
+
+    const throttled = await runVitaltest({
+      flow: {
+        name: "cpu-work-cdp4x",
+        steps: [{ type: "goto", url: `${baseUrl}/?cpu=work` }],
+      },
+      presetName: "tier3-patchy-4g",
+      passes: 1,
+      warmupPasses: 1,
+      outDir: join(tempRoot, "cpu-work-cdp4x"),
+      shaping: "cdp",
+    });
+
+    expect(() => ResultsSchema.parse(unthrottled)).not.toThrow();
+    expect(() => ResultsSchema.parse(throttled)).not.toThrow();
+    expect(unthrottled.metrics.tbtMs.median).not.toBeNull();
+    expect(throttled.metrics.tbtMs.median).not.toBeNull();
+    expect(unthrottled.metrics.tbtMs.median!).toBeGreaterThan(0);
+    expect(throttled.metrics.tbtMs.median!).toBeGreaterThanOrEqual(
+      unthrottled.metrics.tbtMs.median! * 2.5
+    );
+  }, 90_000);
 });
