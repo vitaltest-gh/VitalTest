@@ -12,6 +12,7 @@ const RunCliOptionsSchema = z
     warmup: z.coerce.number().int().min(0).max(20),
     out: z.string().min(1),
     shaping: z.enum(["auto", "netem", "cdp", "none"]),
+    allowHostShaping: z.boolean().optional(),
   })
   .refine((opts) => Boolean(opts.flow) !== Boolean(opts.url), {
     message: "Provide exactly one of --flow <file.json> or --url <url>.",
@@ -34,6 +35,7 @@ program
   .option("--warmup <number>", "Number of discarded warmup passes before measured passes", "1")
   .option("--out <dir>", "Output directory for results.json and HAR files", "./out")
   .option("--shaping <mode>", "Shaping mode: auto | netem | cdp | none", "auto")
+  .option("--allow-host-shaping", "Allow tc netem outside a container (dangerous: can cut off SSH/network)")
   .action(async (rawOptions: Record<string, unknown>) => {
     const parsed = RunCliOptionsSchema.safeParse(rawOptions);
     if (!parsed.success) {
@@ -46,14 +48,6 @@ program
     }
 
     const opts = parsed.data;
-    if (opts.shaping === "netem") {
-      console.error(
-        'Error: --shaping netem is not implemented until Step 1.3 (Linux kernel shaping). Use "auto", "cdp", or "none".'
-      );
-      process.exitCode = 1;
-      return;
-    }
-
     try {
       const flow = opts.flow ? loadFlow(opts.flow) : urlToFlow(opts.url!);
       const results = await runVitaltest({
@@ -63,6 +57,7 @@ program
         warmupPasses: opts.warmup,
         outDir: opts.out,
         shaping: opts.shaping,
+        allowHostShaping: opts.allowHostShaping ?? false,
       });
 
       const fmt = (val: number | null, unit: string) =>
@@ -71,6 +66,18 @@ program
       console.log(`VitalTest completed (${results.passCount} pass(es), ${results.warmupPasses} warmup) -> ${opts.out}/results.json`);
       console.log(`  Preset:      ${results.environment.preset.name} (verified: ${results.environment.preset.verified})`);
       console.log(`  Shaping:     ${results.environment.shapingMethod}`);
+      if (results.environment.shapingFallbackReason) {
+        console.log(`  Fallback:    ${results.environment.shapingFallbackReason}`);
+      }
+      if (results.environment.shapingProbe) {
+        const p = results.environment.shapingProbe;
+        console.log(
+          `  Probe RTT:   baseline=${fmt(p.baselineRttMs, "ms")}, shaped=${fmt(p.shapedRttMs, "ms")}, expected=${fmt(p.expectedRttMs, "ms")}`
+        );
+        console.log(
+          `  Probe DL:    achieved=${fmt(p.achievedDownloadKbps, "kbps")}, expected=${fmt(p.expectedDownloadKbps, "kbps")}`
+        );
+      }
       console.log(`  LCP median:  ${fmt(results.metrics.lcpMs.median, "ms")}`);
       console.log(`  TBT median:  ${fmt(results.metrics.tbtMs.median, "ms")}`);
       console.log(`  Heap peak:   ${fmt(results.metrics.jsHeapPeakMb.median, "MB")}`);
@@ -83,6 +90,14 @@ program
         for (const warning of results.warnings) {
           console.log(`    - ${warning}`);
         }
+      }
+
+      const crashedPasses = results.passes.filter((p) => p.oomSuspected || p.error !== null);
+      if (crashedPasses.length > 0) {
+        console.error(
+          `Error: ${crashedPasses.length} pass(es) failed (oomSuspected=${crashedPasses.some((p) => p.oomSuspected)}).`
+        );
+        process.exitCode = 1;
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

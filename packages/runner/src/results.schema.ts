@@ -22,9 +22,11 @@ export const PassResultSchema = z.strictObject({
   clickToPaintMs: z.record(z.string(), z.number().nullable()),
   jsHeapPeakMb: z.number().nullable(),
   heapSamples: z.number().int().min(0),
-  totalTransferredKb: z.number().min(0),
-  harTransferredKb: z.number().min(0),
+  totalTransferredKb: z.number().min(0).nullable(),
+  harTransferredKb: z.number().min(0).nullable(),
   harPath: z.string(),
+  oomSuspected: z.boolean(),
+  error: z.string().nullable(),
   warnings: z.array(z.string()),
 });
 
@@ -35,6 +37,25 @@ export const ShapingMethodSchema = z.enum([
   "none",
 ]);
 
+export const AppliedLimitsSchema = z.strictObject({
+  memoryMb: z.number().int().positive().nullable(),
+  cpus: z.number().positive().nullable(),
+  source: z.enum(["cgroup-v2", "cgroup-v1", "none"]),
+});
+
+export const ShapingProbeSchema = z.strictObject({
+  probeTarget: z.string(),
+  downloadProbeUrl: z.string().nullable(),
+  baselineRttMs: z.number().min(0).nullable(),
+  shapedRttMs: z.number().min(0).nullable(),
+  expectedRttMs: z.number().min(0),
+  rttDeltaPct: z.number().nullable(),
+  achievedDownloadKbps: z.number().min(0).nullable(),
+  expectedDownloadKbps: z.number().min(0),
+  downloadProbeBytes: z.number().int().min(0).nullable(),
+  warnings: z.array(z.string()),
+});
+
 export const EnvironmentSchema = z.strictObject({
   preset: z.strictObject({
     name: z.string(),
@@ -43,7 +64,10 @@ export const EnvironmentSchema = z.strictObject({
     source: z.string(),
   }),
   shapingMethod: ShapingMethodSchema,
+  shapingFallbackReason: z.string().nullable(),
+  appliedLimits: AppliedLimitsSchema,
   notApplied: z.array(z.string()),
+  shapingProbe: ShapingProbeSchema.nullable(),
   versions: z.strictObject({
     node: z.string(),
     playwright: z.string(),

@@ -3,7 +3,9 @@ import os from "node:os";
 import { createRequire } from "node:module";
 import type { Preset } from "@vitaltest/presets";
 import type { CpuBenchmarkResult } from "./benchmark.js";
+import type { AppliedLimits } from "./cgroup.js";
 import type { ShapingMethod } from "./shaping/cdp.js";
+import type { ShapingProbeResult } from "./shaping/probe.js";
 
 const require = createRequire(import.meta.url);
 
@@ -25,7 +27,10 @@ export interface EnvironmentBlock {
     source: string;
   };
   shapingMethod: ShapingMethod;
+  shapingFallbackReason: string | null;
+  appliedLimits: AppliedLimits;
   notApplied: string[];
+  shapingProbe: ShapingProbeResult | null;
   versions: {
     node: string;
     playwright: string;
@@ -46,7 +51,10 @@ export interface EnvironmentBlock {
 export function buildEnvironmentBlock(params: {
   preset: Preset;
   shapingMethod: ShapingMethod;
+  shapingFallbackReason: string | null;
+  appliedLimits: AppliedLimits;
   notApplied: string[];
+  shapingProbe: ShapingProbeResult | null;
   chromiumVersion: string;
   cpuBenchmark: CpuBenchmarkResult;
   heapSampleIntervalMs: number;
@@ -62,7 +70,10 @@ export function buildEnvironmentBlock(params: {
       source: params.preset.provenance.source,
     },
     shapingMethod: params.shapingMethod,
+    shapingFallbackReason: params.shapingFallbackReason,
+    appliedLimits: params.appliedLimits,
     notApplied: [...params.notApplied],
+    shapingProbe: params.shapingProbe,
     versions: {
       node: process.version,
       playwright: getPlaywrightVersion(),

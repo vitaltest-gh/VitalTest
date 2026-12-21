@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { chromium } from "playwright";
+import { chromium, type Browser, type CDPSession, type Page } from "playwright";
 import { loadPreset } from "@vitaltest/presets";
 import {
   aggregateMetric,
@@ -10,6 +10,7 @@ import {
   UNSTABLE_MIN_SPREAD_MS,
 } from "./aggregate.js";
 import { runCpuBenchmark } from "./benchmark.js";
+import { readCgroupLimits } from "./cgroup.js";
 import {
   armClickMeasure,
   awaitClickMeasure,
@@ -26,7 +27,25 @@ import {
 import { buildEnvironmentBlock } from "./env.js";
 import type { Flow } from "./flow/schema.js";
 import { ResultsSchema, type PassResult, type Results } from "./results.schema.js";
-import { applyCdpShaping, type ShapingMethod } from "./shaping/cdp.js";
+import {
+  applyCdpShaping,
+  applyCpuOnlyThrottling,
+  type ShapingMethod,
+} from "./shaping/cdp.js";
+import {
+  applyNetemShaping,
+  probeNetemAvailability,
+  type NetemHandle,
+} from "./shaping/netem.js";
+import {
+  evaluateShapingProbeRtt,
+  measureDownloadThroughput,
+  measureTcpConnectRtt,
+  parseProbeTarget,
+  SHAPING_PROBE_RTT_RUNS,
+  SHAPING_PROBE_RTT_TOLERANCE_RATIO,
+  type ShapingProbeResult,
+} from "./shaping/probe.js";
 
 /** Network idle quiet window before finishing a pass (matches Playwright networkidle). */
 export const NETWORK_IDLE_MS = 500;
@@ -42,7 +61,7 @@ export const METRIC_DEFINITIONS = {
     "Time from click dispatch to the first double requestAnimationFrame after the first DOM mutation following the click. Records null and a warning if no mutation occurs within 5s. Scripted lab proxy for INP, not INP.",
   jsHeapPeakMb: `Max JSHeapUsedSize sampled via CDP Performance.getMetrics every ${HEAP_SAMPLE_INTERVAL_MS}ms. Peaks between samples can be missed.`,
   totalTransferredKb:
-    `Sum of encodedDataLength from CDP Network.loadingFinished events (KB = bytes / 1024), reconciled against HAR response._transferSize (mode: "full") within ${(HAR_RECONCILE_TOLERANCE_RATIO * 100).toFixed(0)}% tolerance.`,
+    `Sum of encodedDataLength from CDP Network.loadingFinished events (KB = bytes / 1024), reconciled against HAR response._transferSize (mode: "full", content: "omit") within ${(HAR_RECONCILE_TOLERANCE_RATIO * 100).toFixed(0)}% tolerance.`,
 };
 
 export interface RunOptions {
@@ -52,86 +71,226 @@ export interface RunOptions {
   warmupPasses?: number;
   outDir: string;
   shaping: "auto" | "cdp" | "none" | "netem";
+  allowHostShaping?: boolean;
+}
+
+const OOM_ERROR_RE =
+  /(Target crashed|TargetClosedError|Page crashed|out of memory|OOM|SIGKILL|exit code 137|browser has been closed)/i;
+
+export function isOomSuspectedError(error: unknown, pageCrashed: boolean): boolean {
+  if (pageCrashed) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return OOM_ERROR_RE.test(message);
+}
+
+function getFirstGotoUrl(flow: Flow): string | null {
+  const step = flow.steps.find((s) => s.type === "goto");
+  return step && step.type === "goto" ? step.url : null;
 }
 
 export async function runVitaltest(options: RunOptions): Promise<Results> {
-  if (options.shaping === "netem") {
-    throw new Error(
-      'Shaping mode "netem" is not implemented until Step 1.3 (Linux kernel shaping).'
-    );
-  }
-
-  const effectiveShaping: "cdp" | "none" =
-    options.shaping === "auto" ? "cdp" : options.shaping;
-
   const preset = loadPreset(options.presetName);
   const outDir = resolve(options.outDir);
   mkdirSync(outDir, { recursive: true });
 
   const warmupPasses = options.warmupPasses ?? 1;
+  const allowHostShaping = options.allowHostShaping ?? false;
+  const appliedLimits = readCgroupLimits();
+
+  // Resolve requested shaping mode.
+  let effectiveMode: "netem" | "cdp" | "none";
+  let shapingFallbackReason: string | null = null;
+  if (options.shaping === "netem") {
+    effectiveMode = "netem";
+  } else if (options.shaping === "cdp") {
+    effectiveMode = "cdp";
+  } else if (options.shaping === "none") {
+    effectiveMode = "none";
+  } else {
+    const netemAvail = await probeNetemAvailability({ allowHostShaping });
+    if (netemAvail.available) {
+      effectiveMode = "netem";
+    } else {
+      effectiveMode = "cdp";
+      shapingFallbackReason = netemAvail.reason;
+    }
+  }
 
   // Measure host CPU speed BEFORE browser throttling so results stay comparable across machines.
   const cpuBenchmark = runCpuBenchmark();
 
-  // Keep the browser process warm across warmup and measured passes so Chromium
-  // process/GPU/JIT startup overhead does not skew the first measured pass, while
-  // creating a brand-new BrowserContext on every pass so HTTP cache, cookies, and
-  // storage start completely cold.
-  const browser = await chromium.launch({ headless: true });
-  const chromiumVersion = browser.version();
+  const firstGotoUrl = getFirstGotoUrl(options.flow);
+  const probeTarget = firstGotoUrl ? parseProbeTarget(firstGotoUrl) : null;
+
+  // Baseline unshaped TCP connect RTT probe (before netem).
+  let baselineRttMs: number | null = null;
+  if (probeTarget) {
+    baselineRttMs = await measureTcpConnectRtt(
+      probeTarget.host,
+      probeTarget.port,
+      SHAPING_PROBE_RTT_RUNS
+    );
+  }
+
+  let netemHandle: NetemHandle | null = null;
+  const netemWarnings: string[] = [];
+  let shapingProbe: ShapingProbeResult | null = null;
+
+  const onSigint = () => {
+    void (netemHandle?.cleanup() ?? Promise.resolve()).finally(() => {
+      process.exit(130);
+    });
+  };
+  const onSigterm = () => {
+    void (netemHandle?.cleanup() ?? Promise.resolve()).finally(() => {
+      process.exit(143);
+    });
+  };
+
+  let browser: Browser | null = null;
+  let chromiumVersion = "unknown";
   const passResults: PassResult[] = [];
   const clickLabels = new Set<string>();
   let recordedShapingMethod: ShapingMethod =
-    effectiveShaping === "cdp" ? "cdp-emulation" : "none";
+    effectiveMode === "netem"
+      ? "netem"
+      : effectiveMode === "cdp"
+        ? "cdp-emulation"
+        : "none";
   let recordedNotApplied: string[] = [];
 
-  const executeFlowSteps = async (
-    page: Awaited<ReturnType<Awaited<ReturnType<typeof browser.newContext>>["newPage"]>>,
-    recordClicks: boolean,
-    clickToPaintMs: Record<string, number | null>,
-    passWarnings: string[]
-  ) => {
-    for (const step of options.flow.steps) {
-      if (step.type === "goto") {
-        await page.goto(step.url, {
-          waitUntil: "load",
-          timeout: SETTLE_TIMEOUT_MS,
-        });
-      } else if (step.type === "fill") {
-        await page.locator(step.selector).first().fill(step.value);
-      } else if (step.type === "waitForSelector") {
-        await page
-          .locator(step.selector)
-          .first()
-          .waitFor({
-            state: "visible",
-            timeout: step.timeoutMs ?? SETTLE_TIMEOUT_MS,
+  try {
+    if (effectiveMode === "netem") {
+      process.once("SIGINT", onSigint);
+      process.once("SIGTERM", onSigterm);
+      netemHandle = await applyNetemShaping(preset, {
+        allowHostShaping,
+        targetHostname: probeTarget?.host,
+      });
+      netemWarnings.push(...netemHandle.plan.warnings);
+    }
+
+    // Shaped (or unshaped for mode "none") TCP connect RTT + download throughput probe.
+    if (probeTarget && firstGotoUrl) {
+      const probeWarnings: string[] = [];
+      let shapedRttMs: number | null = null;
+      let rttDeltaPct: number | null = null;
+      let achievedDownloadKbps: number | null = null;
+      let downloadProbeUrl: string | null = null;
+      let downloadProbeBytes: number | null = null;
+
+      if (effectiveMode === "netem") {
+        shapedRttMs = await measureTcpConnectRtt(
+          probeTarget.host,
+          probeTarget.port,
+          SHAPING_PROBE_RTT_RUNS
+        );
+        const rttEval = evaluateShapingProbeRtt(
+          shapedRttMs,
+          preset.network.rttMs,
+          SHAPING_PROBE_RTT_TOLERANCE_RATIO
+        );
+        rttDeltaPct = rttEval.rttDeltaPct;
+        if (rttEval.warning) {
+          probeWarnings.push(rttEval.warning);
+        }
+
+        const dl = await measureDownloadThroughput(firstGotoUrl);
+        downloadProbeUrl = dl.url;
+        downloadProbeBytes = dl.bytes;
+        achievedDownloadKbps = dl.achievedDownloadKbps;
+        if (dl.warning) {
+          probeWarnings.push(dl.warning);
+        }
+      } else if (effectiveMode === "none") {
+        const dl = await measureDownloadThroughput(firstGotoUrl);
+        downloadProbeUrl = dl.url;
+        downloadProbeBytes = dl.bytes;
+        achievedDownloadKbps = dl.achievedDownloadKbps;
+        if (dl.warning) {
+          probeWarnings.push(dl.warning);
+        }
+      } else {
+        probeWarnings.push(
+          "CDP emulation applies only inside Chromium; Node-side TCP/HTTP probe cannot measure CDP throttling."
+        );
+      }
+
+      shapingProbe = {
+        probeTarget: `${probeTarget.host}:${probeTarget.port}`,
+        downloadProbeUrl,
+        baselineRttMs,
+        shapedRttMs,
+        expectedRttMs: preset.network.rttMs,
+        rttDeltaPct,
+        achievedDownloadKbps,
+        expectedDownloadKbps: preset.network.downloadKbps,
+        downloadProbeBytes,
+        warnings: probeWarnings,
+      };
+    }
+
+    // Keep the browser process warm across warmup and measured passes so Chromium
+    // process/GPU/JIT startup overhead does not skew the first measured pass, while
+    // creating a brand-new BrowserContext on every pass so HTTP cache, cookies, and
+    // storage start completely cold.
+    browser = await chromium.launch({ headless: true });
+    chromiumVersion = browser.version();
+
+    const executeFlowSteps = async (
+      page: Page,
+      recordClicks: boolean,
+      clickToPaintMs: Record<string, number | null>,
+      passWarnings: string[]
+    ) => {
+      for (const step of options.flow.steps) {
+        if (step.type === "goto") {
+          await page.goto(step.url, {
+            waitUntil: "load",
+            timeout: SETTLE_TIMEOUT_MS,
           });
-      } else if (step.type === "click") {
-        if (recordClicks && step.measure) {
-          clickLabels.add(step.measure);
-          await armClickMeasure(page, step.measure);
-          await page.locator(step.selector).first().click();
-          const measured = await awaitClickMeasure(page, step.measure);
-          clickToPaintMs[step.measure] = measured.durationMs;
-          if (measured.warning) {
-            passWarnings.push(measured.warning);
+        } else if (step.type === "fill") {
+          await page.locator(step.selector).first().fill(step.value);
+        } else if (step.type === "waitForSelector") {
+          await page
+            .locator(step.selector)
+            .first()
+            .waitFor({
+              state: "visible",
+              timeout: step.timeoutMs ?? SETTLE_TIMEOUT_MS,
+            });
+        } else if (step.type === "click") {
+          if (recordClicks && step.measure) {
+            clickLabels.add(step.measure);
+            await armClickMeasure(page, step.measure);
+            await page.locator(step.selector).first().click();
+            const measured = await awaitClickMeasure(page, step.measure);
+            clickToPaintMs[step.measure] = measured.durationMs;
+            if (measured.warning) {
+              passWarnings.push(measured.warning);
+            }
+          } else {
+            await page.locator(step.selector).first().click();
           }
-        } else {
-          await page.locator(step.selector).first().click();
         }
       }
-    }
-  };
+    };
 
-  try {
+    const applyActiveShaping = async (cdp: CDPSession) => {
+      if (effectiveMode === "netem") {
+        // Network shaping is active in the kernel via tc netem; only apply CPU throttling via CDP.
+        return applyCpuOnlyThrottling(cdp, preset, appliedLimits, netemWarnings);
+      }
+      return applyCdpShaping(cdp, preset, effectiveMode, appliedLimits);
+    };
+
     // Discarded warmup passes: warm browser process, fresh cold-cache context each pass.
     for (let warmupIndex = 1; warmupIndex <= warmupPasses; warmupIndex += 1) {
       const context = await browser.newContext();
       const page = await context.newPage();
       const cdp = await context.newCDPSession(page);
 
-      const shapingInfo = await applyCdpShaping(cdp, preset, effectiveShaping);
+      const shapingInfo = await applyActiveShaping(cdp);
       recordedShapingMethod = shapingInfo.shapingMethod;
       recordedNotApplied = shapingInfo.notApplied;
 
@@ -152,79 +311,151 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
       const harPath = join(outDir, harFileName);
       const passWarnings: string[] = [];
       const clickToPaintMs: Record<string, number | null> = {};
+      let pageCrashed = false;
 
       // Fresh browser context per pass ensures cold page cache (warm browser process).
-      // Use mode: "full" so Playwright writes _transferSize, headersSize, and bodySize.
+      // Use mode: "full" so Playwright writes _transferSize, headersSize, and bodySize,
+      // and content: "omit" so large response bodies are not embedded in the HAR.
       const context = await browser.newContext({
-        recordHar: { path: harPath, mode: "full" },
+        recordHar: { path: harPath, mode: "full", content: "omit" },
       });
 
-      await installInPageCollector(context);
-      const page = await context.newPage();
-      const cdp = await context.newCDPSession(page);
+      let nodeCollector: Awaited<ReturnType<typeof startNodeMetricsCollector>> | null =
+        null;
+      let cdp: Awaited<ReturnType<typeof context.newCDPSession>> | null = null;
 
-      const shapingInfo = await applyCdpShaping(cdp, preset, effectiveShaping);
-      recordedShapingMethod = shapingInfo.shapingMethod;
-      recordedNotApplied = shapingInfo.notApplied;
-
-      const nodeCollector = await startNodeMetricsCollector(
-        cdp,
-        HEAP_SAMPLE_INTERVAL_MS
-      );
-
-      await executeFlowSteps(page, true, clickToPaintMs, passWarnings);
-
-      // Wait for network idle (500 ms window, capped at SETTLE_TIMEOUT_MS).
       try {
-        await page.waitForLoadState("networkidle", {
-          timeout: SETTLE_TIMEOUT_MS,
+        await installInPageCollector(context);
+        const page = await context.newPage();
+        page.on("crash", () => {
+          pageCrashed = true;
         });
-      } catch {
-        passWarnings.push(
-          `Network did not become idle (${NETWORK_IDLE_MS}ms window) within ${SETTLE_TIMEOUT_MS}ms`
+        cdp = await context.newCDPSession(page);
+
+        const shapingInfo = await applyActiveShaping(cdp);
+        recordedShapingMethod = shapingInfo.shapingMethod;
+        recordedNotApplied = shapingInfo.notApplied;
+
+        nodeCollector = await startNodeMetricsCollector(
+          cdp,
+          HEAP_SAMPLE_INTERVAL_MS
         );
+
+        await executeFlowSteps(page, true, clickToPaintMs, passWarnings);
+
+        // Wait for network idle (500 ms window, capped at SETTLE_TIMEOUT_MS).
+        try {
+          await page.waitForLoadState("networkidle", {
+            timeout: SETTLE_TIMEOUT_MS,
+          });
+        } catch {
+          passWarnings.push(
+            `Network did not become idle (${NETWORK_IDLE_MS}ms window) within ${SETTLE_TIMEOUT_MS}ms`
+          );
+        }
+
+        // Allow one animation frame for buffered observer callbacks to flush.
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolveFrame) => {
+              requestAnimationFrame(() => resolveFrame());
+            })
+        );
+
+        const inPage = await collectInPageMetrics(page);
+        passWarnings.push(...inPage.warnings);
+
+        const nodeMetrics = await nodeCollector.stop();
+        nodeCollector = null;
+        await cdp.detach();
+        cdp = null;
+        await context.close();
+
+        // HAR is flushed only after context.close(); fail loudly if unreadable or mismatched.
+        const harTransferredKb = computeHarTransferredKb(harPath);
+        checkTransferReconciliation(
+          nodeMetrics.totalTransferredKb,
+          harTransferredKb,
+          HAR_RECONCILE_TOLERANCE_RATIO
+        );
+
+        passResults.push({
+          pass: passIndex,
+          lcpMs: inPage.lcpMs,
+          fcpMs: inPage.fcpMs,
+          tbtMs: inPage.tbtMs,
+          longTaskCount: inPage.longTaskCount,
+          clickToPaintMs,
+          jsHeapPeakMb: nodeMetrics.jsHeapPeakMb,
+          heapSamples: nodeMetrics.heapSamples,
+          totalTransferredKb: nodeMetrics.totalTransferredKb,
+          harTransferredKb,
+          harPath: harFileName,
+          oomSuspected: false,
+          error: null,
+          warnings: passWarnings,
+        });
+      } catch (passError) {
+        const oomSuspected = isOomSuspectedError(passError, pageCrashed);
+        const rawMsg =
+          passError instanceof Error ? passError.message : String(passError);
+        const errorMsg = oomSuspected
+          ? `Chromium crashed or closed unexpectedly (OOM suspected under memory cap ${appliedLimits.memoryMb ?? "none"} MB): ${rawMsg}`
+          : rawMsg;
+
+        if (nodeCollector) {
+          try {
+            await nodeCollector.stop();
+          } catch {
+            // ignore teardown error after crash
+          }
+        }
+        if (cdp) {
+          try {
+            await cdp.detach();
+          } catch {
+            // ignore teardown error after crash
+          }
+        }
+        try {
+          await context.close();
+        } catch {
+          // ignore teardown error after crash
+        }
+
+        passWarnings.push(errorMsg);
+        passResults.push({
+          pass: passIndex,
+          lcpMs: null,
+          fcpMs: null,
+          tbtMs: null,
+          longTaskCount: 0,
+          clickToPaintMs,
+          jsHeapPeakMb: null,
+          heapSamples: 0,
+          totalTransferredKb: null,
+          harTransferredKb: null,
+          harPath: harFileName,
+          oomSuspected,
+          error: errorMsg,
+          warnings: passWarnings,
+        });
+
+        // If this wasn't a suspected OOM crash (e.g. HAR mismatch or selector error), fail loudly.
+        if (!oomSuspected) {
+          throw passError;
+        }
       }
-
-      // Allow one animation frame for buffered observer callbacks to flush.
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolveFrame) => {
-            requestAnimationFrame(() => resolveFrame());
-          })
-      );
-
-      const inPage = await collectInPageMetrics(page);
-      passWarnings.push(...inPage.warnings);
-
-      const nodeMetrics = await nodeCollector.stop();
-      await cdp.detach();
-      await context.close();
-
-      // HAR is flushed only after context.close(); fail loudly if unreadable or mismatched.
-      const harTransferredKb = computeHarTransferredKb(harPath);
-      checkTransferReconciliation(
-        nodeMetrics.totalTransferredKb,
-        harTransferredKb,
-        HAR_RECONCILE_TOLERANCE_RATIO
-      );
-
-      passResults.push({
-        pass: passIndex,
-        lcpMs: inPage.lcpMs,
-        fcpMs: inPage.fcpMs,
-        tbtMs: inPage.tbtMs,
-        longTaskCount: inPage.longTaskCount,
-        clickToPaintMs,
-        jsHeapPeakMb: nodeMetrics.jsHeapPeakMb,
-        heapSamples: nodeMetrics.heapSamples,
-        totalTransferredKb: nodeMetrics.totalTransferredKb,
-        harTransferredKb,
-        harPath: harFileName,
-        warnings: passWarnings,
-      });
     }
   } finally {
-    await browser.close();
+    if (browser) {
+      await browser.close();
+    }
+    if (netemHandle) {
+      await netemHandle.cleanup();
+    }
+    process.removeListener("SIGINT", onSigint);
+    process.removeListener("SIGTERM", onSigterm);
   }
 
   const lcpAgg = aggregateMetric(
@@ -268,6 +499,15 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
       `Preset "${preset.name}" uses unverified placeholder values (provenance.verified=false).`
     );
   }
+  if (shapingFallbackReason) {
+    warnings.push(
+      `Shaping mode "auto" fell back to cdp-emulation: ${shapingFallbackReason}`
+    );
+  }
+  warnings.push(...netemWarnings);
+  if (shapingProbe) {
+    warnings.push(...shapingProbe.warnings);
+  }
   for (const agg of [
     lcpAgg,
     fcpAgg,
@@ -287,7 +527,10 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
   const environment = buildEnvironmentBlock({
     preset,
     shapingMethod: recordedShapingMethod,
+    shapingFallbackReason,
+    appliedLimits,
     notApplied: recordedNotApplied,
+    shapingProbe,
     chromiumVersion,
     cpuBenchmark,
     heapSampleIntervalMs: HEAP_SAMPLE_INTERVAL_MS,

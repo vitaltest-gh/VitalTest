@@ -1,5 +1,6 @@
 import type { CDPSession } from "playwright";
 import type { Preset } from "@vitaltest/presets";
+import type { AppliedLimits } from "../cgroup.js";
 
 export type ShapingMode = "auto" | "cdp" | "none" | "netem";
 export type ShapingMethod = "netem" | "toxiproxy" | "cdp-emulation" | "none";
@@ -23,6 +24,77 @@ export function kbpsToBytesPerSec(kbps: number): number {
 }
 
 /**
+ * Lists preset constraints that were NOT enforced based on the active shaping method
+ * and actual cgroup limits read from `/sys/fs/cgroup`.
+ */
+export function buildNotAppliedList(
+  preset: Preset,
+  method: ShapingMethod,
+  appliedLimits: AppliedLimits,
+  extraNotApplied: readonly string[] = []
+): string[] {
+  const notApplied: string[] = [];
+
+  if (method === "none") {
+    notApplied.push(
+      "download bandwidth (downloadKbps)",
+      "upload bandwidth (uploadKbps)",
+      "latency (rttMs)",
+      "jitter (jitterMs)",
+      "packet loss (packetLossPct)",
+      "CPU slowdown (cpuSlowdown)"
+    );
+  } else if (method === "cdp-emulation") {
+    notApplied.push(
+      `jitter (${preset.network.jitterMs} ms - CDP cannot emulate jitter)`,
+      `packet loss (${preset.network.packetLossPct}% - CDP cannot emulate packet loss)`
+    );
+  }
+
+  notApplied.push(...extraNotApplied);
+
+  if (appliedLimits.memoryMb === null) {
+    notApplied.push(
+      `memory cap (${preset.device.memoryMb} MB - no cgroup limit detected)`
+    );
+  }
+  if (appliedLimits.cpus === null) {
+    notApplied.push(
+      `CPU core count cap (${preset.device.cpus} cpus - no cgroup limit detected)`
+    );
+  }
+
+  return notApplied;
+}
+
+/**
+ * Applies preset CPU throttling only (used when `tc netem` handles network shaping
+ * so network traffic is NOT double-throttled by CDP).
+ */
+export async function applyCpuOnlyThrottling(
+  cdp: CDPSession,
+  preset: Preset,
+  appliedLimits: AppliedLimits,
+  extraNotApplied: readonly string[] = []
+): Promise<AppliedShaping> {
+  const cpuSlowdown = preset.device.cpuSlowdown;
+  await cdp.send("Emulation.setCPUThrottlingRate", {
+    rate: cpuSlowdown,
+  });
+
+  return {
+    shapingMethod: "netem",
+    notApplied: buildNotAppliedList(preset, "netem", appliedLimits, extraNotApplied),
+    details: {
+      downloadBytesPerSec: null,
+      uploadBytesPerSec: null,
+      latencyMs: null,
+      cpuSlowdown,
+    },
+  };
+}
+
+/**
  * Applies preset network and CPU throttling using CDP emulation only.
  * CDP cannot emulate jitter, packet loss, container memory caps, or CPU core count caps,
  * so those are explicitly listed in `notApplied`.
@@ -30,21 +102,13 @@ export function kbpsToBytesPerSec(kbps: number): number {
 export async function applyCdpShaping(
   cdp: CDPSession,
   preset: Preset,
-  mode: "cdp" | "none"
+  mode: "cdp" | "none",
+  appliedLimits: AppliedLimits = { memoryMb: null, cpus: null, source: "none" }
 ): Promise<AppliedShaping> {
   if (mode === "none") {
     return {
       shapingMethod: "none",
-      notApplied: [
-        "download bandwidth (downloadKbps)",
-        "upload bandwidth (uploadKbps)",
-        "latency (rttMs)",
-        "jitter (jitterMs)",
-        "packet loss (packetLossPct)",
-        "CPU slowdown (cpuSlowdown)",
-        "memory cap (memoryMb)",
-        "CPU core count cap (cpus)",
-      ],
+      notApplied: buildNotAppliedList(preset, "none", appliedLimits),
       details: {
         downloadBytesPerSec: null,
         uploadBytesPerSec: null,
@@ -72,12 +136,7 @@ export async function applyCdpShaping(
 
   return {
     shapingMethod: "cdp-emulation",
-    notApplied: [
-      `jitter (${preset.network.jitterMs} ms - CDP cannot emulate jitter)`,
-      `packet loss (${preset.network.packetLossPct}% - CDP cannot emulate packet loss)`,
-      `memory cap (${preset.device.memoryMb} MB - requires Docker --memory)`,
-      `CPU core count cap (${preset.device.cpus} cpus - requires Docker --cpus)`,
-    ],
+    notApplied: buildNotAppliedList(preset, "cdp-emulation", appliedLimits),
     details: {
       downloadBytesPerSec,
       uploadBytesPerSec,
