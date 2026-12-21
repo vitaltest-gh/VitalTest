@@ -2,7 +2,13 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { loadPreset } from "@vitaltest/presets";
-import { aggregateMetric, UNSTABLE_CV_THRESHOLD } from "./aggregate.js";
+import {
+  aggregateMetric,
+  UNSTABLE_CV_THRESHOLD,
+  UNSTABLE_MIN_SPREAD_KB,
+  UNSTABLE_MIN_SPREAD_MB,
+  UNSTABLE_MIN_SPREAD_MS,
+} from "./aggregate.js";
 import { runCpuBenchmark } from "./benchmark.js";
 import {
   armClickMeasure,
@@ -11,7 +17,9 @@ import {
   installInPageCollector,
 } from "./collect/inPage.js";
 import {
+  checkTransferReconciliation,
   computeHarTransferredKb,
+  HAR_RECONCILE_TOLERANCE_RATIO,
   HEAP_SAMPLE_INTERVAL_MS,
   startNodeMetricsCollector,
 } from "./collect/nodeMetrics.js";
@@ -34,13 +42,14 @@ export const METRIC_DEFINITIONS = {
     "Time from click dispatch to the first double requestAnimationFrame after the first DOM mutation following the click. Records null and a warning if no mutation occurs within 5s. Scripted lab proxy for INP, not INP.",
   jsHeapPeakMb: `Max JSHeapUsedSize sampled via CDP Performance.getMetrics every ${HEAP_SAMPLE_INTERVAL_MS}ms. Peaks between samples can be missed.`,
   totalTransferredKb:
-    "Sum of encodedDataLength from CDP Network.loadingFinished events (KB = bytes / 1024). Roughly reconciled with pass HAR.",
+    `Sum of encodedDataLength from CDP Network.loadingFinished events (KB = bytes / 1024), reconciled against HAR response._transferSize (mode: "full") within ${(HAR_RECONCILE_TOLERANCE_RATIO * 100).toFixed(0)}% tolerance.`,
 };
 
 export interface RunOptions {
   flow: Flow;
   presetName: string;
   passes: number;
+  warmupPasses?: number;
   outDir: string;
   shaping: "auto" | "cdp" | "none" | "netem";
 }
@@ -59,9 +68,15 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
   const outDir = resolve(options.outDir);
   mkdirSync(outDir, { recursive: true });
 
+  const warmupPasses = options.warmupPasses ?? 1;
+
   // Measure host CPU speed BEFORE browser throttling so results stay comparable across machines.
   const cpuBenchmark = runCpuBenchmark();
 
+  // Keep the browser process warm across warmup and measured passes so Chromium
+  // process/GPU/JIT startup overhead does not skew the first measured pass, while
+  // creating a brand-new BrowserContext on every pass so HTTP cache, cookies, and
+  // storage start completely cold.
   const browser = await chromium.launch({ headless: true });
   const chromiumVersion = browser.version();
   const passResults: PassResult[] = [];
@@ -70,16 +85,78 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
     effectiveShaping === "cdp" ? "cdp-emulation" : "none";
   let recordedNotApplied: string[] = [];
 
+  const executeFlowSteps = async (
+    page: Awaited<ReturnType<Awaited<ReturnType<typeof browser.newContext>>["newPage"]>>,
+    recordClicks: boolean,
+    clickToPaintMs: Record<string, number | null>,
+    passWarnings: string[]
+  ) => {
+    for (const step of options.flow.steps) {
+      if (step.type === "goto") {
+        await page.goto(step.url, {
+          waitUntil: "load",
+          timeout: SETTLE_TIMEOUT_MS,
+        });
+      } else if (step.type === "fill") {
+        await page.locator(step.selector).first().fill(step.value);
+      } else if (step.type === "waitForSelector") {
+        await page
+          .locator(step.selector)
+          .first()
+          .waitFor({
+            state: "visible",
+            timeout: step.timeoutMs ?? SETTLE_TIMEOUT_MS,
+          });
+      } else if (step.type === "click") {
+        if (recordClicks && step.measure) {
+          clickLabels.add(step.measure);
+          await armClickMeasure(page, step.measure);
+          await page.locator(step.selector).first().click();
+          const measured = await awaitClickMeasure(page, step.measure);
+          clickToPaintMs[step.measure] = measured.durationMs;
+          if (measured.warning) {
+            passWarnings.push(measured.warning);
+          }
+        } else {
+          await page.locator(step.selector).first().click();
+        }
+      }
+    }
+  };
+
   try {
+    // Discarded warmup passes: warm browser process, fresh cold-cache context each pass.
+    for (let warmupIndex = 1; warmupIndex <= warmupPasses; warmupIndex += 1) {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const cdp = await context.newCDPSession(page);
+
+      const shapingInfo = await applyCdpShaping(cdp, preset, effectiveShaping);
+      recordedShapingMethod = shapingInfo.shapingMethod;
+      recordedNotApplied = shapingInfo.notApplied;
+
+      await executeFlowSteps(page, false, {}, []);
+      try {
+        await page.waitForLoadState("networkidle", {
+          timeout: SETTLE_TIMEOUT_MS,
+        });
+      } catch {
+        // Warmup is discarded; settle timeouts are only reported on measured passes.
+      }
+      await cdp.detach();
+      await context.close();
+    }
+
     for (let passIndex = 1; passIndex <= options.passes; passIndex += 1) {
       const harFileName = `pass-${passIndex}.har`;
       const harPath = join(outDir, harFileName);
       const passWarnings: string[] = [];
       const clickToPaintMs: Record<string, number | null> = {};
 
-      // Fresh browser context per pass ensures cold cache.
+      // Fresh browser context per pass ensures cold page cache (warm browser process).
+      // Use mode: "full" so Playwright writes _transferSize, headersSize, and bodySize.
       const context = await browser.newContext({
-        recordHar: { path: harPath, mode: "minimal" },
+        recordHar: { path: harPath, mode: "full" },
       });
 
       await installInPageCollector(context);
@@ -95,37 +172,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
         HEAP_SAMPLE_INTERVAL_MS
       );
 
-      for (const step of options.flow.steps) {
-        if (step.type === "goto") {
-          await page.goto(step.url, {
-            waitUntil: "load",
-            timeout: SETTLE_TIMEOUT_MS,
-          });
-        } else if (step.type === "fill") {
-          await page.locator(step.selector).first().fill(step.value);
-        } else if (step.type === "waitForSelector") {
-          await page
-            .locator(step.selector)
-            .first()
-            .waitFor({
-              state: "visible",
-              timeout: step.timeoutMs ?? SETTLE_TIMEOUT_MS,
-            });
-        } else if (step.type === "click") {
-          if (step.measure) {
-            clickLabels.add(step.measure);
-            await armClickMeasure(page, step.measure);
-            await page.locator(step.selector).first().click();
-            const measured = await awaitClickMeasure(page, step.measure);
-            clickToPaintMs[step.measure] = measured.durationMs;
-            if (measured.warning) {
-              passWarnings.push(measured.warning);
-            }
-          } else {
-            await page.locator(step.selector).first().click();
-          }
-        }
-      }
+      await executeFlowSteps(page, true, clickToPaintMs, passWarnings);
 
       // Wait for network idle (500 ms window, capped at SETTLE_TIMEOUT_MS).
       try {
@@ -153,11 +200,13 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
       await cdp.detach();
       await context.close();
 
-      // HAR is flushed only after context.close().
+      // HAR is flushed only after context.close(); fail loudly if unreadable or mismatched.
       const harTransferredKb = computeHarTransferredKb(harPath);
-      if (harTransferredKb === null) {
-        passWarnings.push(`Could not read HAR file "${harFileName}" for byte reconciliation`);
-      }
+      checkTransferReconciliation(
+        nodeMetrics.totalTransferredKb,
+        harTransferredKb,
+        HAR_RECONCILE_TOLERANCE_RATIO
+      );
 
       passResults.push({
         pass: passIndex,
@@ -181,27 +230,27 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
   const lcpAgg = aggregateMetric(
     "lcpMs",
     passResults.map((p) => p.lcpMs),
-    UNSTABLE_CV_THRESHOLD
+    { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MS }
   );
   const fcpAgg = aggregateMetric(
     "fcpMs",
     passResults.map((p) => p.fcpMs),
-    UNSTABLE_CV_THRESHOLD
+    { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MS }
   );
   const tbtAgg = aggregateMetric(
     "tbtMs",
     passResults.map((p) => p.tbtMs),
-    UNSTABLE_CV_THRESHOLD
+    { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MS }
   );
   const heapAgg = aggregateMetric(
     "jsHeapPeakMb",
     passResults.map((p) => p.jsHeapPeakMb),
-    UNSTABLE_CV_THRESHOLD
+    { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MB }
   );
   const transferAgg = aggregateMetric(
     "totalTransferredKb",
     passResults.map((p) => p.totalTransferredKb),
-    UNSTABLE_CV_THRESHOLD
+    { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_KB }
   );
 
   const clickAgg: Record<string, ReturnType<typeof aggregateMetric>> = {};
@@ -209,7 +258,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
     clickAgg[label] = aggregateMetric(
       `clickToPaintMs.${label}`,
       passResults.map((p) => p.clickToPaintMs[label] ?? null),
-      UNSTABLE_CV_THRESHOLD
+      { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MS }
     );
   }
 
@@ -252,7 +301,13 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
       stepCount: options.flow.steps.length,
     },
     passCount: options.passes,
+    warmupPasses,
     unstableCvThreshold: UNSTABLE_CV_THRESHOLD,
+    unstableMinSpread: {
+      ms: UNSTABLE_MIN_SPREAD_MS,
+      kb: UNSTABLE_MIN_SPREAD_KB,
+      mb: UNSTABLE_MIN_SPREAD_MB,
+    },
     metricDefinitions: METRIC_DEFINITIONS,
     metrics: {
       lcpMs: lcpAgg,

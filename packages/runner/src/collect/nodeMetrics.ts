@@ -95,6 +95,13 @@ export async function startNodeMetricsCollector(
   };
 }
 
+/**
+ * Maximum allowed relative divergence between CDP Network.loadingFinished
+ * encoded bytes and Playwright HAR response._transferSize before failing loudly.
+ * Accounts for minor browser framing/timing differences between the two sources.
+ */
+export const HAR_RECONCILE_TOLERANCE_RATIO = 0.05;
+
 interface HarEntry {
   response?: {
     _transferSize?: number;
@@ -110,26 +117,76 @@ interface HarFile {
 }
 
 /**
- * Roughly reconciles total transferred bytes from a Playwright-written HAR file.
+ * Computes total transferred bytes (KB = bytes / 1024) from a Playwright HAR file
+ * written with `recordHar: { mode: "full" }` after `context.close()` has flushed it.
+ *
+ * Returns `null` if the file cannot be read, is malformed, or any entry lacks
+ * valid non-negative transfer sizes (e.g. a HAR recorded in `mode: "minimal"`,
+ * where Playwright writes headersSize: -1 and bodySize: -1 and omits _transferSize).
  */
 export function computeHarTransferredKb(harPath: string): number | null {
   try {
     const raw = JSON.parse(readFileSync(harPath, "utf8")) as HarFile;
-    const entries = raw.log?.entries ?? [];
+    if (!Array.isArray(raw.log?.entries)) {
+      return null;
+    }
     let totalBytes = 0;
-    for (const entry of entries) {
+    for (const entry of raw.log.entries) {
       const resp = entry.response;
-      if (!resp) continue;
-      if (typeof resp._transferSize === "number" && resp._transferSize >= 0) {
+      if (!resp) {
+        return null;
+      }
+      if (
+        typeof resp._transferSize === "number" &&
+        Number.isFinite(resp._transferSize) &&
+        resp._transferSize >= 0
+      ) {
         totalBytes += resp._transferSize;
+      } else if (
+        typeof resp.headersSize === "number" &&
+        Number.isFinite(resp.headersSize) &&
+        resp.headersSize >= 0 &&
+        typeof resp.bodySize === "number" &&
+        Number.isFinite(resp.bodySize) &&
+        resp.bodySize >= 0
+      ) {
+        totalBytes += resp.headersSize + resp.bodySize;
       } else {
-        const headers = Math.max(0, resp.headersSize ?? 0);
-        const body = Math.max(0, resp.bodySize ?? 0);
-        totalBytes += headers + body;
+        // Never silently coerce missing/-1 HAR sizes to 0.
+        return null;
       }
     }
     return totalBytes / 1024;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Fails loudly when CDP transfer bytes and HAR transfer bytes cannot be compared
+ * or disagree by more than `toleranceRatio`.
+ */
+export function checkTransferReconciliation(
+  cdpTransferredKb: number,
+  harTransferredKb: number | null,
+  toleranceRatio: number = HAR_RECONCILE_TOLERANCE_RATIO
+): asserts harTransferredKb is number {
+  if (harTransferredKb === null) {
+    throw new Error(
+      `HAR transfer reconciliation failed: HAR file is unreadable or missing valid byte sizes (CDP reported ${cdpTransferredKb.toFixed(2)} KB). Ensure recordHar uses mode: "full" and is read after context.close().`
+    );
+  }
+
+  const maxKb = Math.max(cdpTransferredKb, harTransferredKb);
+  if (maxKb === 0) {
+    return;
+  }
+
+  const diffKb = Math.abs(cdpTransferredKb - harTransferredKb);
+  const relativeDiff = diffKb / maxKb;
+  if (relativeDiff > toleranceRatio) {
+    throw new Error(
+      `Transfer size mismatch between CDP (${cdpTransferredKb.toFixed(2)} KB) and HAR (${harTransferredKb.toFixed(2)} KB): diff=${diffKb.toFixed(2)} KB (${(relativeDiff * 100).toFixed(1)}% > ${(toleranceRatio * 100).toFixed(1)}% tolerance).`
+    );
   }
 }

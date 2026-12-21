@@ -1,0 +1,9 @@
+{
+  "name": "search-and-add-to-cart-heavy",
+  "steps": [
+    { "type": "goto", "url": "http://localhost:4173/?weight=heavy" },
+    { "type": "fill", "selector": "#search", "value": "shoes" },
+    { "type": "click", "selector": "#search-btn", "measure": "search" },
+    { "type": "click", "selector": ".add-to-cart", "measure": "add-to-cart" }
+  ]
+}

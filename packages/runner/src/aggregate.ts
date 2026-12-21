@@ -4,6 +4,21 @@
  */
 export const UNSTABLE_CV_THRESHOLD = 0.15;
 
+/**
+ * Initial guesses for the minimum absolute spread (max - min) required before
+ * flagging a metric as unstable. Prevents tiny metrics (e.g. ~22 ms click-to-paint
+ * varying by a few ms across vsync ticks) from being marked unstable purely on
+ * relative CV. Tune these from real flakiness harness data in Step 1.5.
+ */
+export const UNSTABLE_MIN_SPREAD_MS = 50;
+export const UNSTABLE_MIN_SPREAD_KB = 5;
+export const UNSTABLE_MIN_SPREAD_MB = 0.5;
+
+export interface AggregateOptions {
+  cvThreshold?: number;
+  minSpread?: number;
+}
+
 export interface AggregatedMetric {
   median: number | null;
   min: number | null;
@@ -22,12 +37,15 @@ export interface AggregatedMetric {
  * - Excludes null values from statistics, counts them, and records a warning.
  * - Uses population standard deviation over the non-null observations.
  * - Sets cv to null (and unstable to false) when mean is 0.
+ * - Flags `unstable` only when `cv > cvThreshold` AND `(max - min) > minSpread`.
  */
 export function aggregateMetric(
   label: string,
   values: readonly (number | null)[],
-  unstableThreshold: number = UNSTABLE_CV_THRESHOLD
+  options: AggregateOptions = {}
 ): AggregatedMetric {
+  const cvThreshold = options.cvThreshold ?? UNSTABLE_CV_THRESHOLD;
+  const minSpread = options.minSpread ?? 0;
   const warnings: string[] = [];
   const valid: number[] = [];
   let nullCount = 0;
@@ -77,11 +95,12 @@ export function aggregateMetric(
   const stdev = Math.sqrt(variance);
 
   const cv = mean === 0 ? null : stdev / Math.abs(mean);
-  const unstable = cv !== null && cv > unstableThreshold;
+  const spread = max - min;
+  const unstable = cv !== null && cv > cvThreshold && spread > minSpread;
 
   if (unstable) {
     warnings.push(
-      `${label}: high variance (cv=${cv.toFixed(3)} > ${unstableThreshold})`
+      `${label}: high variance (cv=${cv.toFixed(3)} > ${cvThreshold}, spread=${spread.toFixed(1)} > ${minSpread})`
     );
   }
 

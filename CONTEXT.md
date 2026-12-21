@@ -163,7 +163,7 @@ Step types for v1: `goto`, `click`, `fill`, `waitForSelector`. `measure` on a cl
 Zod `PresetSchema` (schemaVersion 1; `network{downloadKbps, uploadKbps, rttMs, jitterMs, packetLossPct}`, `device{cpuSlowdown, memoryMb, cpus}`, `provenance{source, notes, verified}`), three placeholder presets (`tier2-jio-peak`, `tier3-patchy-4g`, `budget-android-floor`), `listPresets()`, `loadPreset()`, Vitest tests, `run show-preset <name>` CLI.
 Done: `pnpm install && pnpm typecheck && pnpm test` pass; `run show-preset tier3-patchy-4g` prints valid JSON; `run show-preset nonexistent` exits non-zero listing valid names.
 
-**1.2 — CURRENT: runner core (works on ANY OS, CDP emulation only)**
+**1.2 — done: runner core (works on ANY OS, CDP emulation only)**
 `packages/runner`: Playwright harness, flow loader, metric collection, N-pass aggregation (median/min/max/cv), HAR, environment block, CPU benchmark, `fixtures/site` test site (static server with one heavy asset, a search box, and buttons). Shaping via CDP emulation, labelled `cdp-emulation`.
 Done: `vitaltest run --flow fixtures/flows/basic.json --preset tier3-patchy-4g` produces `results.json` that passes its own Zod schema; aggregation unit tests pass; heavier fixture variants show measurably worse LCP than the light one.
 
@@ -186,4 +186,4 @@ A developer can point the CLI at a real multi-step flow, get trustworthy median 
 
 ## 9. Current focus
 
-**Step 1.2.** `packages/runner` core with CDP emulation only (`shapingMethod: "cdp-emulation"`), `fixtures/site`, and the `vitaltest run` CLI. Reads presets only via `loadPreset()` from `@vitaltest/presets`.
+**Step 1.2 complete.** `packages/runner` core with CDP emulation (`shapingMethod: "cdp-emulation"`), HAR reconciliation, warmup passes, stability spread floors, `fixtures/site`, and the `vitaltest run` CLI are done. Next: Step 1.3 (Docker + kernel shaping).

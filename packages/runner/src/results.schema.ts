@@ -23,7 +23,7 @@ export const PassResultSchema = z.strictObject({
   jsHeapPeakMb: z.number().nullable(),
   heapSamples: z.number().int().min(0),
   totalTransferredKb: z.number().min(0),
-  harTransferredKb: z.number().nullable(),
+  harTransferredKb: z.number().min(0),
   harPath: z.string(),
   warnings: z.array(z.string()),
 });
@@ -73,7 +73,13 @@ export const ResultsSchema = z.strictObject({
     stepCount: z.number().int().min(1),
   }),
   passCount: z.number().int().min(1),
+  warmupPasses: z.number().int().min(0),
   unstableCvThreshold: z.number().positive(),
+  unstableMinSpread: z.strictObject({
+    ms: z.number().nonnegative(),
+    kb: z.number().nonnegative(),
+    mb: z.number().nonnegative(),
+  }),
   metricDefinitions: z.strictObject({
     lcpMs: z.string(),
     tbtMs: z.string(),

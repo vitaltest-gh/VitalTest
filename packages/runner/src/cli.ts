@@ -9,6 +9,7 @@ const RunCliOptionsSchema = z
     url: z.string().min(1).optional(),
     preset: z.string().min(1),
     passes: z.coerce.number().int().min(1).max(100),
+    warmup: z.coerce.number().int().min(0).max(20),
     out: z.string().min(1),
     shaping: z.enum(["auto", "netem", "cdp", "none"]),
   })
@@ -30,6 +31,7 @@ program
   .option("--url <url>", "URL to measure (shorthand for a one-step goto flow)")
   .requiredOption("--preset <name>", "Preset name from @vitaltest/presets")
   .option("--passes <number>", "Number of cold-cache passes", "3")
+  .option("--warmup <number>", "Number of discarded warmup passes before measured passes", "1")
   .option("--out <dir>", "Output directory for results.json and HAR files", "./out")
   .option("--shaping <mode>", "Shaping mode: auto | netem | cdp | none", "auto")
   .action(async (rawOptions: Record<string, unknown>) => {
@@ -58,6 +60,7 @@ program
         flow,
         presetName: opts.preset,
         passes: opts.passes,
+        warmupPasses: opts.warmup,
         outDir: opts.out,
         shaping: opts.shaping,
       });
@@ -65,7 +68,7 @@ program
       const fmt = (val: number | null, unit: string) =>
         val === null ? "null" : `${val.toFixed(1)} ${unit}`;
 
-      console.log(`VitalTest completed (${results.passCount} pass(es)) -> ${opts.out}/results.json`);
+      console.log(`VitalTest completed (${results.passCount} pass(es), ${results.warmupPasses} warmup) -> ${opts.out}/results.json`);
       console.log(`  Preset:      ${results.environment.preset.name} (verified: ${results.environment.preset.verified})`);
       console.log(`  Shaping:     ${results.environment.shapingMethod}`);
       console.log(`  LCP median:  ${fmt(results.metrics.lcpMs.median, "ms")}`);

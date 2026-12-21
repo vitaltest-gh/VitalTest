@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { aggregateMetric, UNSTABLE_CV_THRESHOLD } from "./aggregate.js";
+import {
+  aggregateMetric,
+  UNSTABLE_CV_THRESHOLD,
+  UNSTABLE_MIN_SPREAD_KB,
+  UNSTABLE_MIN_SPREAD_MB,
+  UNSTABLE_MIN_SPREAD_MS,
+} from "./aggregate.js";
 
 describe("aggregateMetric", () => {
   it("handles a single pass", () => {
@@ -16,7 +22,9 @@ describe("aggregateMetric", () => {
   });
 
   it("handles an even count of observations", () => {
-    const result = aggregateMetric("lcpMs", [400, 100, 300, 200]);
+    const result = aggregateMetric("lcpMs", [400, 100, 300, 200], {
+      minSpread: UNSTABLE_MIN_SPREAD_MS,
+    });
     expect(result.median).toBe(250);
     expect(result.min).toBe(100);
     expect(result.max).toBe(400);
@@ -59,5 +67,41 @@ describe("aggregateMetric", () => {
     expect(result.stdev).toBe(0);
     expect(result.cv).toBeNull();
     expect(result.unstable).toBe(false);
+  });
+
+  it("does not flag unstable when CV exceeds threshold but spread is at or below the floor", () => {
+    const click = aggregateMetric("clickToPaintMs.add-to-cart", [16, 22, 28], {
+      minSpread: UNSTABLE_MIN_SPREAD_MS,
+    });
+    expect(click.cv).toBeGreaterThan(UNSTABLE_CV_THRESHOLD);
+    expect(click.max! - click.min!).toBe(12);
+    expect(click.unstable).toBe(false);
+    expect(click.warnings).toEqual([]);
+
+    const atFloor = aggregateMetric("lcpMs", [100, 125, 150], {
+      minSpread: UNSTABLE_MIN_SPREAD_MS,
+    });
+    expect(atFloor.cv).toBeGreaterThan(UNSTABLE_CV_THRESHOLD);
+    expect(atFloor.max! - atFloor.min!).toBe(UNSTABLE_MIN_SPREAD_MS);
+    expect(atFloor.unstable).toBe(false);
+
+    const aboveFloor = aggregateMetric("lcpMs", [100, 125, 151], {
+      minSpread: UNSTABLE_MIN_SPREAD_MS,
+    });
+    expect(aboveFloor.cv).toBeGreaterThan(UNSTABLE_CV_THRESHOLD);
+    expect(aboveFloor.unstable).toBe(true);
+    expect(aboveFloor.warnings.some((w) => w.includes("spread="))).toBe(true);
+
+    const kbSubFloor = aggregateMetric("totalTransferredKb", [1, 1.5, 2], {
+      minSpread: UNSTABLE_MIN_SPREAD_KB,
+    });
+    expect(kbSubFloor.cv).toBeGreaterThan(UNSTABLE_CV_THRESHOLD);
+    expect(kbSubFloor.unstable).toBe(false);
+
+    const mbSubFloor = aggregateMetric("jsHeapPeakMb", [0.8, 1.0, 1.2], {
+      minSpread: UNSTABLE_MIN_SPREAD_MB,
+    });
+    expect(mbSubFloor.cv).toBeGreaterThan(UNSTABLE_CV_THRESHOLD);
+    expect(mbSubFloor.unstable).toBe(false);
   });
 });
