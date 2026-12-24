@@ -178,13 +178,23 @@ const IN_PAGE_COLLECTOR_SCRIPT = String.raw`
           "FCP was not recorded; TBT could not be computed after FCP"
         );
       } else {
+        var probeWindows = window.__vitaltestProbeWindows || [];
         var totalBlocking = 0;
         for (var i = 0; i < longTasks.length; i += 1) {
           var task = longTasks[i];
-          if (task.startTime >= fcpMs) {
-            longTaskCount += 1;
-            totalBlocking += Math.max(0, task.duration - 50);
+          if (task.startTime < fcpMs) continue;
+          var taskEnd = task.startTime + task.duration;
+          var overlapsProbe = false;
+          for (var j = 0; j < probeWindows.length; j += 1) {
+            var pw = probeWindows[j];
+            if (taskEnd >= pw.start - 2 && task.startTime <= pw.end + 2) {
+              overlapsProbe = true;
+              break;
+            }
           }
+          if (overlapsProbe) continue;
+          longTaskCount += 1;
+          totalBlocking += Math.max(0, task.duration - 50);
         }
         tbtMs = totalBlocking;
       }

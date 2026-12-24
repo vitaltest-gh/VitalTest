@@ -33,6 +33,13 @@ import {
   type ShapingMethod,
 } from "./shaping/cdp.js";
 import {
+  evaluateCpuThrottlePass,
+  MAX_CPU_THROTTLE_RETRIES,
+  measureCpuProbeBaseline,
+  runInPageCpuProbe,
+  type CpuThrottleInfo,
+} from "./shaping/cpuVerify.js";
+import {
   applyNetemShaping,
   probeNetemAvailability,
   type NetemHandle,
@@ -191,6 +198,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
   let chromiumVersion = "unknown";
   const passResults: PassResult[] = [];
   const clickLabels = new Set<string>();
+  let cpuThrottleRetryCount = 0;
   let recordedShapingMethod: ShapingMethod =
     effectiveMode === "netem"
       ? "netem"
@@ -277,18 +285,33 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
     browser = await chromium.launch({ headless: true });
     chromiumVersion = browser.version();
 
+    const shouldVerifyCpuThrottle =
+      effectiveMode !== "none" && preset.device.cpuSlowdown > 1;
+    let cpuProbeBaselineMs: number | null = null;
+    if (shouldVerifyCpuThrottle) {
+      cpuProbeBaselineMs = await measureCpuProbeBaseline(browser);
+    }
+
     const executeFlowSteps = async (
       page: Page,
       recordClicks: boolean,
       clickToPaintMs: Record<string, number | null>,
-      passWarnings: string[]
+      passWarnings: string[],
+      onFirstGoto?: () => Promise<void>
     ) => {
+      let ranFirstGoto = false;
       for (const step of options.flow.steps) {
         if (step.type === "goto") {
           await page.goto(step.url, {
             waitUntil: "load",
             timeout: SETTLE_TIMEOUT_MS,
           });
+          if (!ranFirstGoto) {
+            ranFirstGoto = true;
+            if (onFirstGoto) {
+              await onFirstGoto();
+            }
+          }
         } else if (step.type === "fill") {
           await page.locator(step.selector).first().fill(step.value);
         } else if (step.type === "waitForSelector") {
@@ -346,12 +369,20 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
       await context.close();
     }
 
-    for (let passIndex = 1; passIndex <= options.passes; passIndex += 1) {
+    const maxAttempts = options.passes + (shouldVerifyCpuThrottle ? MAX_CPU_THROTTLE_RETRIES : 0);
+    let validPassCount = 0;
+
+    for (let passIndex = 1; validPassCount < options.passes && passIndex <= maxAttempts; passIndex += 1) {
+      if (passIndex > options.passes) {
+        cpuThrottleRetryCount += 1;
+      }
       const harFileName = `pass-${passIndex}.har`;
       const harPath = join(outDir, harFileName);
       const passWarnings: string[] = [];
       const clickToPaintMs: Record<string, number | null> = {};
       let pageCrashed = false;
+      let preCpuProbeMs: number | null = null;
+      let postCpuProbeMs: number | null = null;
 
       // Fresh browser context per pass ensures cold page cache (warm browser process).
       // Use mode: "full" so Playwright writes _transferSize, headersSize, and bodySize,
@@ -381,7 +412,17 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           HEAP_SAMPLE_INTERVAL_MS
         );
 
-        await executeFlowSteps(page, true, clickToPaintMs, passWarnings);
+        await executeFlowSteps(
+          page,
+          true,
+          clickToPaintMs,
+          passWarnings,
+          shouldVerifyCpuThrottle
+            ? async () => {
+                preCpuProbeMs = await runInPageCpuProbe(page, undefined, true);
+              }
+            : undefined
+        );
 
         // Wait for network idle (500 ms window, capped at SETTLE_TIMEOUT_MS).
         try {
@@ -407,6 +448,22 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
 
         const nodeMetrics = await nodeCollector.stop();
         nodeCollector = null;
+
+        // Post-flow CPU probe runs AFTER metrics and heap sampling finish so it
+        // does not perturb LCP, TBT, JS heap peak, or network transfer totals.
+        if (shouldVerifyCpuThrottle) {
+          postCpuProbeMs = await runInPageCpuProbe(page, undefined, false);
+        }
+
+        const cpuThrottle = evaluateCpuThrottlePass({
+          requestedRate:
+            effectiveMode === "none" ? 1 : preset.device.cpuSlowdown,
+          shapingMethod: recordedShapingMethod,
+          baselineMs: cpuProbeBaselineMs,
+          preMs: preCpuProbeMs,
+          postMs: postCpuProbeMs,
+        });
+
         await cdp.detach();
         cdp = null;
         await context.close();
@@ -418,6 +475,14 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           harTransferredKb,
           HAR_RECONCILE_TOLERANCE_RATIO
         );
+
+        if (!cpuThrottle.cpuThrottleVerified && cpuThrottle.invalidReason) {
+          passWarnings.push(
+            `INVALID PASS (excluded from median): ${cpuThrottle.invalidReason}`
+          );
+        } else {
+          validPassCount += 1;
+        }
 
         passResults.push({
           pass: passIndex,
@@ -431,6 +496,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           totalTransferredKb: nodeMetrics.totalTransferredKb,
           harTransferredKb,
           harPath: harFileName,
+          cpuThrottle,
           oomSuspected: false,
           error: null,
           warnings: passWarnings,
@@ -463,6 +529,15 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           // ignore teardown error after crash
         }
 
+        const failedCpuThrottle: CpuThrottleInfo = evaluateCpuThrottlePass({
+          requestedRate:
+            effectiveMode === "none" ? 1 : preset.device.cpuSlowdown,
+          shapingMethod: recordedShapingMethod,
+          baselineMs: cpuProbeBaselineMs,
+          preMs: preCpuProbeMs,
+          postMs: postCpuProbeMs,
+        });
+
         passWarnings.push(errorMsg);
         passResults.push({
           pass: passIndex,
@@ -476,6 +551,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           totalTransferredKb: null,
           harTransferredKb: null,
           harPath: harFileName,
+          cpuThrottle: failedCpuThrottle,
           oomSuspected,
           error: errorMsg,
           warnings: passWarnings,
@@ -498,42 +574,70 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
     process.removeListener("SIGTERM", onSigterm);
   }
 
-  const lcpAgg = aggregateMetric(
-    "lcpMs",
-    passResults.map((p) => p.lcpMs),
-    { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MS }
+  const validPasses = passResults.filter(
+    (p) => !p.oomSuspected && p.error === null && p.cpuThrottle.cpuThrottleVerified
   );
-  const fcpAgg = aggregateMetric(
-    "fcpMs",
-    passResults.map((p) => p.fcpMs),
-    { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MS }
+  const insufficientValidPasses = validPasses.length < options.passes;
+  const suppressMedian = <T extends ReturnType<typeof aggregateMetric>>(agg: T): T =>
+    insufficientValidPasses ? { ...agg, median: null } : agg;
+
+  const lcpAgg = suppressMedian(
+    aggregateMetric(
+      "lcpMs",
+      validPasses.map((p) => p.lcpMs),
+      { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MS }
+    )
   );
-  const tbtAgg = aggregateMetric(
-    "tbtMs",
-    passResults.map((p) => p.tbtMs),
-    { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MS }
+  const fcpAgg = suppressMedian(
+    aggregateMetric(
+      "fcpMs",
+      validPasses.map((p) => p.fcpMs),
+      { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MS }
+    )
   );
-  const heapAgg = aggregateMetric(
-    "jsHeapPeakMb",
-    passResults.map((p) => p.jsHeapPeakMb),
-    { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MB }
+  const tbtAgg = suppressMedian(
+    aggregateMetric(
+      "tbtMs",
+      validPasses.map((p) => p.tbtMs),
+      { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MS }
+    )
   );
-  const transferAgg = aggregateMetric(
-    "totalTransferredKb",
-    passResults.map((p) => p.totalTransferredKb),
-    { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_KB }
+  const heapAgg = suppressMedian(
+    aggregateMetric(
+      "jsHeapPeakMb",
+      validPasses.map((p) => p.jsHeapPeakMb),
+      { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MB }
+    )
+  );
+  const transferAgg = suppressMedian(
+    aggregateMetric(
+      "totalTransferredKb",
+      validPasses.map((p) => p.totalTransferredKb),
+      { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_KB }
+    )
   );
 
   const clickAgg: Record<string, ReturnType<typeof aggregateMetric>> = {};
   for (const label of [...clickLabels].sort()) {
-    clickAgg[label] = aggregateMetric(
-      `clickToPaintMs.${label}`,
-      passResults.map((p) => p.clickToPaintMs[label] ?? null),
-      { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MS }
+    clickAgg[label] = suppressMedian(
+      aggregateMetric(
+        `clickToPaintMs.${label}`,
+        validPasses.map((p) => p.clickToPaintMs[label] ?? null),
+        { cvThreshold: UNSTABLE_CV_THRESHOLD, minSpread: UNSTABLE_MIN_SPREAD_MS }
+      )
     );
   }
 
   const warnings: string[] = [];
+  if (insufficientValidPasses) {
+    warnings.push(
+      `INSUFFICIENT VALID PASSES: only ${validPasses.length}/${options.passes} pass(es) passed CPU throttle verification after ${cpuThrottleRetryCount} retry(ies) (cap: ${MAX_CPU_THROTTLE_RETRIES}). Medians are suppressed (null) instead of reporting misleading numbers.`
+    );
+  } else if (cpuThrottleRetryCount > 0) {
+    warnings.push(
+      `Replaced ${cpuThrottleRetryCount} invalid pass(es) whose effective CPU slowdown failed verification.`
+    );
+  }
   if (!preset.provenance.verified) {
     warnings.push(
       `Preset "${preset.name}" uses unverified placeholder values (provenance.verified=false).`
@@ -586,6 +690,9 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
       stepCount: options.flow.steps.length,
     },
     passCount: options.passes,
+    validPassCount: validPasses.length,
+    cpuThrottleRetryCount,
+    insufficientValidPasses,
     warmupPasses,
     unstableCvThreshold: UNSTABLE_CV_THRESHOLD,
     unstableMinSpread: {

@@ -50,7 +50,7 @@ program
       const fmt = (val: number | null, unit: string) =>
         val === null ? "null" : `${val.toFixed(1)} ${unit}`;
 
-      console.log(`VitalTest completed (${results.passCount} pass(es), ${results.warmupPasses} warmup) -> ${opts.out}/results.json`);
+      console.log(`VitalTest completed (${results.validPassCount}/${results.passCount} valid pass(es), ${results.cpuThrottleRetryCount} retry(ies), ${results.warmupPasses} warmup) -> ${opts.out}/results.json`);
       const presetOrigin =
         results.environment.preset.origin === "custom"
           ? `custom: ${results.environment.preset.path}`
@@ -69,6 +69,12 @@ program
           `  Probe DL:    achieved=${fmt(p.achievedDownloadKbps, "kbps")}, expected=${fmt(p.expectedDownloadKbps, "kbps")}`
         );
       }
+      for (const p of results.passes) {
+        const ct = p.cpuThrottle;
+        console.log(
+          `  Pass ${p.pass} CPU:  req=${ct.requestedRate}x, pre=${fmt(ct.preEffectiveSlowdown, "x")}, post=${fmt(ct.postEffectiveSlowdown, "x")}, verified=${ct.cpuThrottleVerified}`
+        );
+      }
       console.log(`  LCP median:  ${fmt(results.metrics.lcpMs.median, "ms")}`);
       console.log(`  TBT median:  ${fmt(results.metrics.tbtMs.median, "ms")}`);
       console.log(`  Heap peak:   ${fmt(results.metrics.jsHeapPeakMb.median, "MB")}`);
@@ -84,9 +90,9 @@ program
       }
 
       const crashedPasses = results.passes.filter((p) => p.oomSuspected || p.error !== null);
-      if (crashedPasses.length > 0) {
+      if (crashedPasses.length > 0 || results.insufficientValidPasses) {
         console.error(
-          `Error: ${crashedPasses.length} pass(es) failed (oomSuspected=${crashedPasses.some((p) => p.oomSuspected)}).`
+          `Error: run incomplete (valid=${results.validPassCount}/${results.passCount}, insufficientValidPasses=${results.insufficientValidPasses}, crashed=${crashedPasses.length}, oomSuspected=${crashedPasses.some((p) => p.oomSuspected)}).`
         );
         process.exitCode = 1;
       }

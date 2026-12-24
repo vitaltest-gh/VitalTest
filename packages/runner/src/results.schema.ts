@@ -13,6 +13,17 @@ export const AggregatedMetricSchema = z.strictObject({
   warnings: z.array(z.string()),
 });
 
+export const CpuThrottleInfoSchema = z.strictObject({
+  requestedRate: z.number().finite().min(1),
+  baselineMs: z.number().min(0).nullable(),
+  preMs: z.number().min(0).nullable(),
+  postMs: z.number().min(0).nullable(),
+  preEffectiveSlowdown: z.number().min(0).nullable(),
+  postEffectiveSlowdown: z.number().min(0).nullable(),
+  cpuThrottleVerified: z.boolean(),
+  invalidReason: z.string().nullable(),
+});
+
 export const PassResultSchema = z.strictObject({
   pass: z.number().int().min(1),
   lcpMs: z.number().nullable(),
@@ -25,6 +36,7 @@ export const PassResultSchema = z.strictObject({
   totalTransferredKb: z.number().min(0).nullable(),
   harTransferredKb: z.number().min(0).nullable(),
   harPath: z.string(),
+  cpuThrottle: CpuThrottleInfoSchema,
   oomSuspected: z.boolean(),
   error: z.string().nullable(),
   warnings: z.array(z.string()),
@@ -99,6 +111,9 @@ export const ResultsSchema = z.strictObject({
     stepCount: z.number().int().min(1),
   }),
   passCount: z.number().int().min(1),
+  validPassCount: z.number().int().min(0),
+  cpuThrottleRetryCount: z.number().int().min(0),
+  insufficientValidPasses: z.boolean(),
   warmupPasses: z.number().int().min(0),
   unstableCvThreshold: z.number().positive(),
   unstableMinSpread: z.strictObject({
