@@ -14,6 +14,7 @@ import { runVitaltest } from "./run.js";
 import { applyCdpShaping } from "./shaping/cdp.js";
 
 const RUN_BROWSER = process.env.RUN_BROWSER_TESTS === "1";
+const RUN_CPU_THROTTLE = process.env.RUN_CPU_THROTTLE_TESTS === "1";
 
 describe.skipIf(!RUN_BROWSER)("browser smoke test (RUN_BROWSER_TESTS=1)", () => {
   let baseUrl = "";
@@ -83,6 +84,29 @@ describe.skipIf(!RUN_BROWSER)("browser smoke test (RUN_BROWSER_TESTS=1)", () => 
     expect(heavy.metrics.lcpMs.median!).toBeGreaterThan(light.metrics.lcpMs.median!);
     expect(heavy.metrics.tbtMs.median!).toBeGreaterThan(light.metrics.tbtMs.median!);
   }, 90_000);
+});
+
+describe.skipIf(!RUN_CPU_THROTTLE)("strict CPU throttle test (RUN_CPU_THROTTLE_TESTS=1)", () => {
+  let baseUrl = "";
+  let closeServer: () => Promise<void> = async () => {};
+
+  beforeAll(async () => {
+    const mod = await import("../../../fixtures/site/server.mjs");
+    const server = mod.createFixtureServer({ delayMs: 100 });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = server.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${address.port}`;
+    closeServer = () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((err?: Error) => (err ? reject(err) : resolve()));
+      });
+  });
+
+  afterAll(async () => {
+    await closeServer();
+  });
 
   it("scales fixed-work ?cpu=work wall-clock duration by at least 2.5x under 4x CPU throttling", async () => {
     const preset = loadPreset("tier3-patchy-4g");
