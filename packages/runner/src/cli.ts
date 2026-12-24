@@ -2,6 +2,7 @@ import { Command } from "commander";
 import { RunCliOptionsSchema } from "./cliOptions.js";
 import { loadFlow, urlToFlow } from "./flow/schema.js";
 import { runVitaltest } from "./run.js";
+import { shouldExitNonZero } from "./shaping/cpuVerify.js";
 
 const program = new Command();
 
@@ -36,6 +37,7 @@ program
     const opts = parsed.data;
     try {
       const flow = opts.flow ? loadFlow(opts.flow) : urlToFlow(opts.url!);
+      const runStartMs = Date.now();
       const results = await runVitaltest({
         flow,
         presetName: opts.preset,
@@ -46,11 +48,12 @@ program
         shaping: opts.shaping,
         allowHostShaping: opts.allowHostShaping ?? false,
       });
+      const wallTimeSec = ((Date.now() - runStartMs) / 1000).toFixed(1);
 
       const fmt = (val: number | null, unit: string) =>
         val === null ? "null" : `${val.toFixed(1)} ${unit}`;
 
-      console.log(`VitalTest completed (${results.validPassCount}/${results.passCount} valid pass(es), ${results.cpuThrottleRetryCount} retry(ies), ${results.warmupPasses} warmup) -> ${opts.out}/results.json`);
+      console.log(`VitalTest completed (${results.validPassCount}/${results.passCount} valid, ${results.passes.length} total attempt(s), ${results.cpuThrottleRetryCount} retry(ies), ${results.warmupPasses} warmup, ${wallTimeSec}s wall) -> ${opts.out}/results.json`);
       const presetOrigin =
         results.environment.preset.origin === "custom"
           ? `custom: ${results.environment.preset.path}`
@@ -72,7 +75,7 @@ program
       for (const p of results.passes) {
         const ct = p.cpuThrottle;
         console.log(
-          `  Pass ${p.pass} CPU:  req=${ct.requestedRate}x, pre=${fmt(ct.preEffectiveSlowdown, "x")}, post=${fmt(ct.postEffectiveSlowdown, "x")}, verified=${ct.cpuThrottleVerified}`
+          `  Attempt ${p.attempt}:  valid=${p.valid}, base=${fmt(ct.baselineMs, "ms")}, req=${ct.requestedRate}x, pre=${fmt(ct.preEffectiveSlowdown, "x")}, post=${fmt(ct.postEffectiveSlowdown, "x")}, verified=${ct.cpuThrottleVerified}`
         );
       }
       console.log(`  LCP median:  ${fmt(results.metrics.lcpMs.median, "ms")}`);
@@ -90,7 +93,14 @@ program
       }
 
       const crashedPasses = results.passes.filter((p) => p.oomSuspected || p.error !== null);
-      if (crashedPasses.length > 0 || results.insufficientValidPasses) {
+      if (
+        shouldExitNonZero({
+          insufficientValidPasses: results.insufficientValidPasses,
+          validPassCount: results.validPassCount,
+          passCount: results.passCount,
+          crashedPassCount: crashedPasses.length,
+        })
+      ) {
         console.error(
           `Error: run incomplete (valid=${results.validPassCount}/${results.passCount}, insufficientValidPasses=${results.insufficientValidPasses}, crashed=${crashedPasses.length}, oomSuspected=${crashedPasses.some((p) => p.oomSuspected)}).`
         );

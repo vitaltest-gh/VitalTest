@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright";
 import { loadPreset, PresetSchema, type Preset } from "@vitaltest/presets";
@@ -287,10 +287,11 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
 
     const shouldVerifyCpuThrottle =
       effectiveMode !== "none" && preset.device.cpuSlowdown > 1;
-    let cpuProbeBaselineMs: number | null = null;
-    if (shouldVerifyCpuThrottle) {
-      cpuProbeBaselineMs = await measureCpuProbeBaseline(browser);
-    }
+    // Load the same fixture origin (root path avoids triggering ?weight=heavy busy loops)
+    // for the per-pass interleaved unthrottled baseline.
+    const baselineOriginUrl = firstGotoUrl
+      ? new URL("/", firstGotoUrl).toString()
+      : "about:blank";
 
     const executeFlowSteps = async (
       page: Page,
@@ -371,6 +372,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
 
     const maxAttempts = options.passes + (shouldVerifyCpuThrottle ? MAX_CPU_THROTTLE_RETRIES : 0);
     let validPassCount = 0;
+    const invalidHarDir = join(outDir, "invalid");
 
     for (let passIndex = 1; validPassCount < options.passes && passIndex <= maxAttempts; passIndex += 1) {
       if (passIndex > options.passes) {
@@ -378,11 +380,18 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
       }
       const harFileName = `pass-${passIndex}.har`;
       const harPath = join(outDir, harFileName);
+      let recordedHarPath = harFileName;
       const passWarnings: string[] = [];
       const clickToPaintMs: Record<string, number | null> = {};
       let pageCrashed = false;
       let preCpuProbeMs: number | null = null;
       let postCpuProbeMs: number | null = null;
+
+      // Measure a fresh unthrottled baseline on the same origin immediately before
+      // every throttled attempt (including retries) so cold-start noise cannot corrupt ratios.
+      const cpuProbeBaselineMs = shouldVerifyCpuThrottle
+        ? await measureCpuProbeBaseline(browser, baselineOriginUrl)
+        : null;
 
       // Fresh browser context per pass ensures cold page cache (warm browser process).
       // Use mode: "full" so Playwright writes _transferSize, headersSize, and bodySize,
@@ -476,16 +485,25 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           HAR_RECONCILE_TOLERANCE_RATIO
         );
 
-        if (!cpuThrottle.cpuThrottleVerified && cpuThrottle.invalidReason) {
+        const isValid = cpuThrottle.cpuThrottleVerified;
+        if (!isValid && cpuThrottle.invalidReason) {
           passWarnings.push(
             `INVALID PASS (excluded from median): ${cpuThrottle.invalidReason}`
           );
+          if (existsSync(harPath)) {
+            mkdirSync(invalidHarDir, { recursive: true });
+            renameSync(harPath, join(invalidHarDir, harFileName));
+            recordedHarPath = `invalid/${harFileName}`;
+          }
         } else {
           validPassCount += 1;
         }
 
         passResults.push({
           pass: passIndex,
+          attempt: passIndex,
+          valid: isValid,
+          invalidReason: isValid ? null : cpuThrottle.invalidReason,
           lcpMs: inPage.lcpMs,
           fcpMs: inPage.fcpMs,
           tbtMs: inPage.tbtMs,
@@ -495,7 +513,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           heapSamples: nodeMetrics.heapSamples,
           totalTransferredKb: nodeMetrics.totalTransferredKb,
           harTransferredKb,
-          harPath: harFileName,
+          harPath: recordedHarPath,
           cpuThrottle,
           oomSuspected: false,
           error: null,
@@ -538,9 +556,18 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           postMs: postCpuProbeMs,
         });
 
+        if (existsSync(harPath)) {
+          mkdirSync(invalidHarDir, { recursive: true });
+          renameSync(harPath, join(invalidHarDir, harFileName));
+          recordedHarPath = `invalid/${harFileName}`;
+        }
+
         passWarnings.push(errorMsg);
         passResults.push({
           pass: passIndex,
+          attempt: passIndex,
+          valid: false,
+          invalidReason: errorMsg,
           lcpMs: null,
           fcpMs: null,
           tbtMs: null,
@@ -550,7 +577,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           heapSamples: 0,
           totalTransferredKb: null,
           harTransferredKb: null,
-          harPath: harFileName,
+          harPath: recordedHarPath,
           cpuThrottle: failedCpuThrottle,
           oomSuspected,
           error: errorMsg,

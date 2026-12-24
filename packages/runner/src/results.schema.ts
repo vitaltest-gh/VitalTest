@@ -26,6 +26,9 @@ export const CpuThrottleInfoSchema = z.strictObject({
 
 export const PassResultSchema = z.strictObject({
   pass: z.number().int().min(1),
+  attempt: z.number().int().min(1),
+  valid: z.boolean(),
+  invalidReason: z.string().nullable(),
   lcpMs: z.number().nullable(),
   fcpMs: z.number().nullable(),
   tbtMs: z.number().nullable(),

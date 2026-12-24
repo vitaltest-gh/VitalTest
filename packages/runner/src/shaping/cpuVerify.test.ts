@@ -3,7 +3,9 @@ import {
   computeEffectiveSlowdown,
   CPU_THROTTLE_PRE_POST_MAX_DIFF_RATIO,
   evaluateCpuThrottlePass,
+  measureInterleavedBaseline,
   medianValue,
+  shouldExitNonZero,
 } from "./cpuVerify.js";
 
 describe("cpuVerify pure helpers", () => {
@@ -124,5 +126,56 @@ describe("cpuVerify pure helpers", () => {
     });
     expect(noProbe.cpuThrottleVerified).toBe(false);
     expect(noProbe.invalidReason).toContain("incomplete");
+  });
+
+  it("discards 1 warmup and returns median of 3 probes for interleaved baseline", async () => {
+    const sequence = [120, 68, 64, 70]; // 120 ms warmup must be discarded
+    let calls = 0;
+    const baseline = await measureInterleavedBaseline(async () => {
+      const value = sequence[calls]!;
+      calls += 1;
+      return value;
+    }, 3);
+
+    expect(calls).toBe(4);
+    expect(baseline).toBe(68);
+  });
+
+  it("flags non-zero exit when insufficient valid passes remain", () => {
+    expect(
+      shouldExitNonZero({
+        insufficientValidPasses: false,
+        validPassCount: 3,
+        passCount: 3,
+        crashedPassCount: 0,
+      })
+    ).toBe(false);
+
+    expect(
+      shouldExitNonZero({
+        insufficientValidPasses: true,
+        validPassCount: 2,
+        passCount: 3,
+        crashedPassCount: 0,
+      })
+    ).toBe(true);
+
+    expect(
+      shouldExitNonZero({
+        insufficientValidPasses: false,
+        validPassCount: 2,
+        passCount: 3,
+        crashedPassCount: 0,
+      })
+    ).toBe(true);
+
+    expect(
+      shouldExitNonZero({
+        insufficientValidPasses: false,
+        validPassCount: 3,
+        passCount: 3,
+        crashedPassCount: 1,
+      })
+    ).toBe(true);
   });
 });
