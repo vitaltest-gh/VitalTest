@@ -1,0 +1,91 @@
+name: CPU Throttle Experiment
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  experiment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (2026-07-20)
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (2026-11-03)
+        with:
+          version: "12.27.0"
+
+      - name: Set up Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (2026-12-02)
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Record runner environment
+        run: |
+          {
+            echo "### Runner environment"
+            echo '```text'
+            echo "CPU: $(grep -m1 'model name' /proc/cpuinfo || echo unknown)"
+            echo "nproc: $(nproc)"
+            echo "uptime: $(uptime)"
+            echo "node: $(node -v)"
+            echo "pnpm: $(pnpm -v)"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium for Playwright
+        run: pnpm --filter @vitaltest/runner exec playwright install --with-deps chromium
+
+      - name: Start fixture server
+        run: |
+          mkdir -p out
+          node fixtures/site/server.mjs > out/fixture.log 2>&1 &
+          echo "$!" > out/fixture.pid
+          for i in $(seq 1 30); do
+            if node -e "fetch('http://127.0.0.1:4173/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"; then
+              exit 0
+            fi
+            sleep 0.5
+          done
+          echo "Fixture server failed to start" >&2
+          cat out/fixture.log >&2
+          exit 1
+
+      - name: Run CPU throttle experiment (c1, c3, 20 trials)
+        run: |
+          {
+            echo "### Experiment output"
+            echo '```text'
+            packages/runner/node_modules/.bin/tsx scripts/cpu-throttle-experiment.ts \
+              --trials 20 \
+              --rate 4 \
+              --condition c1,c3 \
+              --url "http://127.0.0.1:4173/?cpu=work" \
+              --label github-ubuntu-latest \
+              --out out/cpu-exp-gha.json
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop fixture server
+        if: always()
+        run: |
+          if [ -f out/fixture.pid ]; then
+            kill "$(cat out/fixture.pid)" || true
+          fi
+
+      - name: Upload raw experiment JSON
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (2026-10-07)
+        with:
+          name: cpu-throttle-experiment-gha
+          path: out/cpu-exp-gha.json
+          retention-days: 14
