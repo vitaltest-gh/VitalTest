@@ -75,6 +75,7 @@ vitaltest run --flow flows/checkout.json --preset tier3-patchy-4g --passes 3 --o
 - The shaping probe's `achievedDownloadKbps` reads low on short transfers at high RTT due to TCP slow start (for example, on the ~3 MB probe at 250 ms RTT with a 50 Mbps cap, `calibration-latency-only` achieved ~10 Mbps).
 - Kernel-level shaping (`tc netem`) needs Linux and `NET_ADMIN`. When unavailable, VitalTest falls back to browser-level emulation (no jitter or packet loss) and **labels the fallback** in the results.
 - GitHub-hosted runners are in the US and add latency to Indian sites. Accurate results for Indian origins will eventually require an India-region runner.
+- The manual flake study workflow (`.github/workflows/flake-study.yml`, default 20 rounds x 6 conditions) is **long-running** (timeout 330 min); check your GitHub Actions free minutes / billing plan before dispatching it.
 
 ## Data sources
 
