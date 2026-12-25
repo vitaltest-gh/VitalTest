@@ -16,6 +16,12 @@ const PROBE_ASSET_SEED = 404;
 // unthrottled on this Linux VM so CDP CPU throttling scales its duration.
 const CPU_WORK_ITERATIONS = 5_500_000;
 
+// Fixed-work 5-task variant (?cpu=work5, no wall-clock deadline):
+// 5 separate macrotasks, each sized to ~41 ms unthrottled on this Linux VM
+// (so ~0 ms TBT unthrottled vs ~5 x (165 - 50) ms TBT at 4x CPU throttling).
+const CPU_WORK5_TASKS = 5;
+const CPU_WORK5_ITERATIONS_PER_TASK = 2_600_000;
+
 function mulberry32(seed) {
   let state = seed >>> 0;
   return () => {
@@ -95,7 +101,10 @@ function parseWeight(raw, fallback) {
 }
 
 function parseCpuMode(raw) {
-  return raw === "work" ? "work" : null;
+  if (raw === "work" || raw === "work5") {
+    return raw;
+  }
+  return null;
 }
 
 function renderHtml(weight, delayMs, cpuMode) {
@@ -103,13 +112,15 @@ function renderHtml(weight, delayMs, cpuMode) {
   const profileLabel =
     cpuMode === "work"
       ? `${cfg.label} | cpu=work (${CPU_WORK_ITERATIONS} fixed iterations)`
-      : cfg.label;
+      : cpuMode === "work5"
+        ? `${cfg.label} | cpu=work5 (${CPU_WORK5_TASKS}x${CPU_WORK5_ITERATIONS_PER_TASK} fixed iterations)`
+        : cfg.label;
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VitalTest Fixture (${weight}${cpuMode === "work" ? ", cpu=work" : ""})</title>
+  <title>VitalTest Fixture (${weight}${cpuMode ? `, cpu=${cpuMode}` : ""})</title>
   <style>
     body { font-family: system-ui, sans-serif; margin: 16px; color: #111; }
     .hero { display: block; width: 320px; height: 240px; object-fit: cover; border: 1px solid #ccc; margin: 12px 0; }
@@ -139,8 +150,10 @@ function renderHtml(weight, delayMs, cpuMode) {
 
   <script>
     (function () {
-      const busyLoopMs = ${cpuMode === "work" ? 0 : cfg.busyLoopMs};
+      const busyLoopMs = ${cpuMode ? 0 : cfg.busyLoopMs};
       const cpuWorkIterations = ${cpuMode === "work" ? CPU_WORK_ITERATIONS : 0};
+      const cpuWork5Tasks = ${cpuMode === "work5" ? CPU_WORK5_TASKS : 0};
+      const cpuWork5ItersPerTask = ${cpuMode === "work5" ? CPU_WORK5_ITERATIONS_PER_TASK : 0};
       const defaultDelayMs = ${delayMs};
 
       // Run deliberate main-thread work after FCP so TBT captures it cleanly.
@@ -169,9 +182,38 @@ function renderHtml(weight, delayMs, cpuMode) {
         window.__vitaltestWorkAcc = acc;
       }
 
-      if (cpuWorkIterations > 0 || busyLoopMs > 0) {
+      // Five separate fixed-work macrotasks (no wall-clock deadline), chained via
+      // setTimeout(0) so Chromium records 5 distinct tasks when each exceeds 50 ms.
+      function runFixedCpuWork5() {
+        if (cpuWork5Tasks <= 0 || cpuWork5ItersPerTask <= 0) return;
+        const durations = [];
+        let acc = 0;
+        let completed = 0;
+        const runChunk = () => {
+          const start = performance.now();
+          for (let i = 0; i < cpuWork5ItersPerTask; i += 1) {
+            acc = (acc + Math.sqrt(acc + i + completed + 1)) % 100000;
+          }
+          durations.push(performance.now() - start);
+          completed += 1;
+          if (completed < cpuWork5Tasks) {
+            setTimeout(runChunk, 0);
+          } else {
+            window.__vitaltestWork5DurationsMs = durations;
+            window.__vitaltestWorkAcc = acc;
+          }
+        };
+        runChunk();
+      }
+
+      if (cpuWork5Tasks > 0 || cpuWorkIterations > 0 || busyLoopMs > 0) {
         let scheduled = false;
-        const task = cpuWorkIterations > 0 ? runFixedCpuWork : runBusyLoop;
+        const task =
+          cpuWork5Tasks > 0
+            ? runFixedCpuWork5
+            : cpuWorkIterations > 0
+              ? runFixedCpuWork
+              : runBusyLoop;
         const schedule = () => {
           if (scheduled) return;
           scheduled = true;

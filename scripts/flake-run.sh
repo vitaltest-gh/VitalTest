@@ -15,7 +15,7 @@ set -euo pipefail
 #   --runs <R>              Number of rounds/runs per condition (default: 20)
 #   --conditions <list>     Comma-separated condition names
 #                           (default: c0-none,c1-rate-latency,c2-jitter,c3-loss-0-5,c4-loss-1,c5-loss-3)
-#   --flow <path>           Flow JSON relative to repo root (default: fixtures/flows/basic-heavy.json)
+#   --flow <path>           Flow JSON relative to repo root (default: fixtures/flows/basic-heavy-work.json)
 #   --passes <n>            Passes per run (default: 3)
 #   --warmup <n>            Warmup passes per run (default: 1)
 #   --out <dir>             Base output dir relative to repo root (default: out/flake)
@@ -24,7 +24,7 @@ set -euo pipefail
 
 RUNS="20"
 CONDITIONS_RAW="c0-none,c1-rate-latency,c2-jitter,c3-loss-0-5,c4-loss-1,c5-loss-3"
-FLOW="fixtures/flows/basic-heavy.json"
+FLOW="fixtures/flows/basic-heavy-work.json"
 PASSES="3"
 WARMUP="1"
 OUT_DIR="out/flake"

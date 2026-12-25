@@ -84,7 +84,7 @@ jobs:
           ./scripts/flake-run.sh \
             --runs "${{ inputs.runs }}" \
             --conditions "c0-none,c1-rate-latency,c2-jitter,c3-loss-0-5,c4-loss-1,c5-loss-3" \
-            --flow "fixtures/flows/basic-heavy.json" \
+            --flow "fixtures/flows/basic-heavy-work.json" \
             --passes 3 \
             --warmup 1 \
             --network "docker_vitaltest" \
