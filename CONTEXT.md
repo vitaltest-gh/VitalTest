@@ -184,12 +184,12 @@ Known verified limitations (Step 1.3):
 Controlled experiment ([`scripts/cpu-throttle-experiment.ts`](./scripts/cpu-throttle-experiment.ts)) established the instability is VM-specific as far as tested (see GitHub `ubuntu-latest` results above). Per-pass verification stays active as a safeguard: interleaved same-origin unthrottled baseline, pre- and post-flow probes, `cpuThrottleVerified`, `<out>/invalid/` HAR retention, and capped retries (`MAX_CPU_THROTTLE_RETRIES = 5`).
 - Known failing test on VirtualBox VM (kept strict behind `RUN_CPU_THROTTLE_TESTS=1` so `RUN_BROWSER_TESTS=1` stays green without weakening any assertion): `scales fixed-work ?cpu=work wall-clock duration by at least 2.5x under 4x CPU throttling` in `packages/runner/src/smoke.browser.test.ts`. See [`scripts/cpu-throttle-experiment.ts`](./scripts/cpu-throttle-experiment.ts).
 
-**1.3c — CURRENT: Verify real pipeline on GitHub-hosted runner**
-Add manual workflow [`.github/workflows/runner-verification.yml`](./.github/workflows/runner-verification.yml) verifying kernel modules (`sch_netem`, `ifb`), Docker + `tc netem` + CPU verification (`basic-heavy.json` under `none` and `3x` `netem`, plus both calibration presets), teardown (`tc qdisc show`), and [`scripts/summarize-results.ts`](./scripts/summarize-results.ts).
+**1.3c — DONE: Verify real pipeline on GitHub-hosted runner**
+Two clean GitHub-hosted runner runs verified `sch_netem` + `ifb`, Docker + `tc netem`, teardown (`tc qdisc show`), and per-pass CPU verification via [`.github/workflows/runner-verification.yml`](./.github/workflows/runner-verification.yml) and [`scripts/summarize-results.ts`](./scripts/summarize-results.ts).
 
-**1.4 — flakiness harness + variance analysis**
-`vitaltest flake --flow ... --preset ... --runs 20` runs the same flow repeatedly and prints a table of mean, median, stdev, cv, min, max per metric.
-Done: harness runs; human reviews variance. **Initial target (a guess, adjust with data):** LCP cv under ~10% on the fixture under netem in Docker. If not met, report it honestly and propose mitigations (more passes, CPU-benchmark normalization). Do not hide variance.
+**1.4 — CURRENT: flakiness harness + variance analysis**
+`scripts/flake-run.sh`, `scripts/flake-analyze.ts`, `scripts/flake-compare.ts`, and [`.github/workflows/flake-study.yml`](./.github/workflows/flake-study.yml) measure run-level median variance and ordered-pair false-alarm rates (relative-only and combined with `UNSTABLE_MIN_SPREAD_*` floors) across interleaved conditions (`c0-none`, `c1`–`c5`). Uses fixed-work `basic-heavy-work.json` (`?weight=heavy&cpu=work5`).
+Done: full GitHub Actions flake study runs; human reviews variance and false-alarm tables to choose presets safe for PR diffing. **Initial target (a guess, adjust with data):** LCP cv under ~10% on the fixture under netem in Docker. If not met, report it honestly and propose mitigations (more passes, CPU-benchmark normalization). Do not hide variance.
 
 **1.5 — filmstrip**
 Screencast frames via CDP, select the frame at or before each of 1/3/5/7/9s (screencast only emits on visual change), stitch with ffmpeg into one compressed image.
@@ -202,4 +202,4 @@ A developer can point the CLI at a real multi-step flow, get trustworthy median 
 
 ## 9. Current focus
 
-**Step 1.3 DONE (network shaping only). Step 1.3b DONE (VM-specific instability confirmed; per-pass safeguard active). Current: Step 1.3c (verify full Docker + netem + CPU verification pipeline on GitHub-hosted runner).** Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone". Next after Step 1.3c: Step 1.4 (flakiness harness), then Step 1.5 (filmstrip).
+**Step 1.3 DONE (network shaping only). Step 1.3b DONE (VM-specific instability confirmed; per-pass safeguard active). Step 1.3c DONE (two clean GitHub runner runs verified netem + teardown + CPU verification). Current: Step 1.4 (flakiness harness + variance analysis).** Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone". Next after Step 1.4: Step 1.5 (filmstrip).

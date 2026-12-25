@@ -1,10 +1,10 @@
-# Pinned Node 24 LTS stage (released 2026-11-30) to match .nvmrc;
+# Pinned Node 24 LTS stage (released 2026-12-09) to match .nvmrc;
 # Debian Bookworm glibc (2.36) is compatible with Ubuntu Noble glibc (2.39).
-FROM node:24.23.0-bookworm-slim AS node24
+FROM node:24.24.0-bookworm-slim AS node24
 
 # Exact base tag matching packages/runner/package.json playwright@1.65.2.
 # Verified tag exists on mcr.microsoft.com/v2/playwright/tags/list.
-# Upstream v1.65.2 Dockerfile.noble ships Node 26; override it with Node 24.23.0.
+# Upstream v1.65.2 Dockerfile.noble ships Node 26; override it with Node 24.24.0.
 FROM mcr.microsoft.com/playwright:v1.65.2-noble
 
 COPY --from=node24 /usr/local/bin/node /usr/local/bin/node
