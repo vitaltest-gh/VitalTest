@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "name": "c2-jitter",
+  "description": "Flake study: rate + 150ms RTT + 30ms jitter, no loss",
+  "network": {
+    "downloadKbps": 4087,
+    "uploadKbps": 802,
+    "rttMs": 150,
+    "jitterMs": 30,
+    "packetLossPct": 0
+  },
+  "device": {
+    "cpuSlowdown": 4,
+    "memoryMb": 2048,
+    "cpus": 2
+  },
+  "provenance": {
+    "source": "",
+    "notes": "flake study; RTT 150 is an assumption; bandwidth = TRAI cleaned P20, see pipelines/trai/output/summary.json",
+    "verified": false
+  }
+}

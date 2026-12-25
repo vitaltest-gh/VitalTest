@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "name": "c5-loss-3",
+  "description": "Flake study: rate + 150ms RTT, no jitter, 3% packet loss",
+  "network": {
+    "downloadKbps": 4087,
+    "uploadKbps": 802,
+    "rttMs": 150,
+    "jitterMs": 0,
+    "packetLossPct": 3
+  },
+  "device": {
+    "cpuSlowdown": 4,
+    "memoryMb": 2048,
+    "cpus": 2
+  },
+  "provenance": {
+    "source": "",
+    "notes": "flake study; RTT 150 is an assumption; bandwidth = TRAI cleaned P20, see pipelines/trai/output/summary.json",
+    "verified": false
+  }
+}
