@@ -22,6 +22,14 @@ const CPU_WORK_ITERATIONS = 5_500_000;
 const CPU_WORK5_TASKS = 5;
 const CPU_WORK5_ITERATIONS_PER_TASK = 2_600_000;
 
+// Step 1.4b sensitivity regressions (?regress=payload|task|click on top of ?weight=heavy&cpu=work5):
+// - payload: +114 BMP rows on heavy (600 * 3 * 114 = +205,200 bytes = +200.4 KB incompressible)
+//   directly on IMG#hero-img (the verified LCP element, size=76,800 vs H1 size=18,662).
+// - task:    +1 extra fixed-work task (6 instead of 5, same 2,600,000 iterations each).
+// - click:   fixed ~24.5 ms unthrottled loop in add-to-cart click handler (no deadline).
+const REGRESS_PAYLOAD_EXTRA_ROWS = 114;
+const REGRESS_CLICK_ITERATIONS = 1_550_000;
+
 function mulberry32(seed) {
   let state = seed >>> 0;
   return () => {
@@ -84,13 +92,16 @@ function getProbeAsset() {
   return probeAssetCache;
 }
 
-function getHeroBmp(weight) {
-  if (!bmpCache.has(weight)) {
+function getHeroBmp(weight, regressMode = null) {
+  const isPayloadRegress = weight === "heavy" && regressMode === "payload";
+  const cacheKey = isPayloadRegress ? `${weight}:regress-payload` : weight;
+  if (!bmpCache.has(cacheKey)) {
     const cfg = WEIGHT_CONFIG[weight];
-    const seed = weight === "light" ? 101 : weight === "medium" ? 202 : 303;
-    bmpCache.set(weight, buildDeterministicBmp(cfg.width, cfg.height, seed));
+    const seed = weight === "light" ? 101 : weight === "medium" ? 202 : isPayloadRegress ? 505 : 303;
+    const height = isPayloadRegress ? cfg.height + REGRESS_PAYLOAD_EXTRA_ROWS : cfg.height;
+    bmpCache.set(cacheKey, buildDeterministicBmp(cfg.width, height, seed));
   }
-  return bmpCache.get(weight);
+  return bmpCache.get(cacheKey);
 }
 
 function parseWeight(raw, fallback) {
@@ -107,20 +118,37 @@ function parseCpuMode(raw) {
   return null;
 }
 
-function renderHtml(weight, delayMs, cpuMode) {
+function parseRegressMode(raw) {
+  if (raw === "payload" || raw === "task" || raw === "click") {
+    return raw;
+  }
+  return null;
+}
+
+function renderHtml(weight, delayMs, cpuMode, regressMode = null) {
   const cfg = WEIGHT_CONFIG[weight];
-  const profileLabel =
+  const baseLabel =
     cpuMode === "work"
       ? `${cfg.label} | cpu=work (${CPU_WORK_ITERATIONS} fixed iterations)`
       : cpuMode === "work5"
-        ? `${cfg.label} | cpu=work5 (${CPU_WORK5_TASKS}x${CPU_WORK5_ITERATIONS_PER_TASK} fixed iterations)`
+        ? `${cfg.label} | cpu=work5 (${CPU_WORK5_TASKS + (regressMode === "task" ? 1 : 0)}x${CPU_WORK5_ITERATIONS_PER_TASK} fixed iterations)`
         : cfg.label;
+  const profileLabel = regressMode ? `${baseLabel} | regress=${regressMode}` : baseLabel;
+  const heroSrc =
+    regressMode === "payload"
+      ? `/assets/hero.bmp?weight=${weight}&regress=payload`
+      : `/assets/hero.bmp?weight=${weight}`;
+  const work5Tasks =
+    cpuMode === "work5"
+      ? CPU_WORK5_TASKS + (regressMode === "task" ? 1 : 0)
+      : 0;
+  const clickWorkIterations = regressMode === "click" ? REGRESS_CLICK_ITERATIONS : 0;
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VitalTest Fixture (${weight}${cpuMode ? `, cpu=${cpuMode}` : ""})</title>
+  <title>VitalTest Fixture (${weight}${cpuMode ? `, cpu=${cpuMode}` : ""}${regressMode ? `, regress=${regressMode}` : ""})</title>
   <style>
     body { font-family: system-ui, sans-serif; margin: 16px; color: #111; }
     .hero { display: block; width: 320px; height: 240px; object-fit: cover; border: 1px solid #ccc; margin: 12px 0; }
@@ -135,7 +163,7 @@ function renderHtml(weight, delayMs, cpuMode) {
   <img
     id="hero-img"
     class="hero"
-    src="/assets/hero.bmp?weight=${weight}"
+    src="${heroSrc}"
     alt="Fixture hero banner"
     width="320"
     height="240"
@@ -152,8 +180,9 @@ function renderHtml(weight, delayMs, cpuMode) {
     (function () {
       const busyLoopMs = ${cpuMode ? 0 : cfg.busyLoopMs};
       const cpuWorkIterations = ${cpuMode === "work" ? CPU_WORK_ITERATIONS : 0};
-      const cpuWork5Tasks = ${cpuMode === "work5" ? CPU_WORK5_TASKS : 0};
+      const cpuWork5Tasks = ${work5Tasks};
       const cpuWork5ItersPerTask = ${cpuMode === "work5" ? CPU_WORK5_ITERATIONS_PER_TASK : 0};
+      const clickWorkIterations = ${clickWorkIterations};
       const defaultDelayMs = ${delayMs};
 
       // Run deliberate main-thread work after FCP so TBT captures it cleanly.
@@ -252,6 +281,15 @@ function renderHtml(weight, delayMs, cpuMode) {
           btn.className = "add-to-cart";
           btn.textContent = "Add to cart";
           btn.addEventListener("click", () => {
+            if (clickWorkIterations > 0) {
+              const start = performance.now();
+              let acc = 0;
+              for (let i = 0; i < clickWorkIterations; i += 1) {
+                acc = (acc + Math.sqrt(acc + i + 1)) % 100000;
+              }
+              window.__vitaltestClickWorkDurationMs = performance.now() - start;
+              window.__vitaltestClickWorkAcc = acc;
+            }
             cartCount += 1;
             cartEl.textContent = String(cartCount);
           });
@@ -280,7 +318,8 @@ export function createFixtureServer(options = {}) {
     if (reqUrl.pathname === "/") {
       const weight = parseWeight(reqUrl.searchParams.get("weight"), defaultWeight);
       const cpuMode = parseCpuMode(reqUrl.searchParams.get("cpu"));
-      const html = renderHtml(weight, defaultDelayMs, cpuMode);
+      const regressMode = parseRegressMode(reqUrl.searchParams.get("regress"));
+      const html = renderHtml(weight, defaultDelayMs, cpuMode, regressMode);
       res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
@@ -302,7 +341,8 @@ export function createFixtureServer(options = {}) {
 
     if (reqUrl.pathname === "/assets/hero.bmp") {
       const weight = parseWeight(reqUrl.searchParams.get("weight"), defaultWeight);
-      const buf = getHeroBmp(weight);
+      const regressMode = parseRegressMode(reqUrl.searchParams.get("regress"));
+      const buf = getHeroBmp(weight, regressMode);
       res.writeHead(200, {
         "Content-Type": "image/bmp",
         "Content-Length": String(buf.length),
