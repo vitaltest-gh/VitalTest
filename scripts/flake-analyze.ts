@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   analyzeConditionRuns,
+  buildJobMetadata,
   FALSE_ALARM_THRESHOLDS,
   formatFlakeMarkdown,
   loadConditionRunsFromDir,
@@ -24,6 +25,7 @@ const conditions = conditionsRaw
 const loaded = loadConditionRunsFromDir(baseDir, conditions);
 const report: FlakeAnalysisReport = {
   generatedAt: new Date().toISOString(),
+  job: buildJobMetadata(loaded),
   thresholds: [...FALSE_ALARM_THRESHOLDS],
   conditions: loaded.map(({ condition, runs }) =>
     analyzeConditionRuns(condition, runs, FALSE_ALARM_THRESHOLDS)

@@ -1,5 +1,10 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  UNSTABLE_MIN_SPREAD_KB,
+  UNSTABLE_MIN_SPREAD_MB,
+  UNSTABLE_MIN_SPREAD_MS,
+} from "./aggregate.js";
 
 export const FLAKE_METRICS = [
   "lcpMs",
@@ -14,6 +19,30 @@ export const FLAKE_METRICS = [
 export type FlakeMetricKey = (typeof FLAKE_METRICS)[number];
 
 export const FALSE_ALARM_THRESHOLDS = [0.1, 0.2, 0.3, 0.5] as const;
+
+/** Absolute difference floors reused from aggregate.ts UNSTABLE_MIN_SPREAD_* constants. */
+export const METRIC_ABS_FLOORS: Record<FlakeMetricKey, number> = {
+  lcpMs: UNSTABLE_MIN_SPREAD_MS,
+  fcpMs: UNSTABLE_MIN_SPREAD_MS,
+  tbtMs: UNSTABLE_MIN_SPREAD_MS,
+  "clickToPaintMs.search": UNSTABLE_MIN_SPREAD_MS,
+  "clickToPaintMs.add-to-cart": UNSTABLE_MIN_SPREAD_MS,
+  totalTransferredKb: UNSTABLE_MIN_SPREAD_KB,
+  jsHeapPeakMb: UNSTABLE_MIN_SPREAD_MB,
+};
+
+export interface FalseAlarmCell {
+  alarms: number;
+  pairs: number;
+  rate: number | null;
+}
+
+export interface FlakeJobMetadata {
+  cpuModels: string[];
+  cpuModel: string | null;
+  medianBaselineMs: number | null;
+  baselineSamplesMs: number[];
+}
 
 export interface FlakeRunRecord {
   runId: string;
@@ -32,14 +61,21 @@ export interface FlakeRunRecord {
     };
     passes: Array<{
       cpuThrottle: {
+        baselineMs?: number | null;
         cpuThrottleVerified: boolean;
       };
     }>;
+    environment?: {
+      host?: {
+        cpuModel?: string;
+      };
+    };
   } | null;
 }
 
 export interface FlakeMetricStats {
   metric: FlakeMetricKey;
+  absFloor: number;
   totalRuns: number;
   n: number;
   validRunRate: number;
@@ -51,7 +87,8 @@ export interface FlakeMetricStats {
   max: number | null;
   relRangeP90P10: number | null;
   values: number[];
-  falseAlarmRates: Record<string, { alarms: number; pairs: number; rate: number | null }>;
+  falseAlarmRates: Record<string, FalseAlarmCell>;
+  combinedFalseAlarmRates: Record<string, FalseAlarmCell>;
 }
 
 export interface FlakeConditionAnalysis {
@@ -69,6 +106,7 @@ export interface FlakeConditionAnalysis {
 
 export interface FlakeAnalysisReport {
   generatedAt: string;
+  job: FlakeJobMetadata;
   thresholds: number[];
   conditions: FlakeConditionAnalysis[];
 }
@@ -89,14 +127,18 @@ export function quantileLinear(values: readonly number[], q: number): number | n
 
 /**
  * Computes ordered-pair false-alarm rate:
- * over all ordered pairs (i != j) with m_i !== 0, fraction where |m_j - m_i| / m_i > threshold.
+ * over all ordered pairs (i != j) with m_i !== 0, fraction where
+ *   |m_j - m_i| / |m_i| > threshold
+ * and (when `absFloor` is provided)
+ *   |m_j - m_i| > absFloor.
  * Pairs with m_i === 0 are excluded from the denominator to avoid division by zero.
  */
 export function computeFalseAlarmRates(
   values: readonly number[],
-  thresholds: readonly number[] = FALSE_ALARM_THRESHOLDS
-): Record<string, { alarms: number; pairs: number; rate: number | null }> {
-  const out: Record<string, { alarms: number; pairs: number; rate: number | null }> = {};
+  thresholds: readonly number[] = FALSE_ALARM_THRESHOLDS,
+  absFloor?: number
+): Record<string, FalseAlarmCell> {
+  const out: Record<string, FalseAlarmCell> = {};
   for (const t of thresholds) {
     const key = `${Math.round(t * 100)}%`;
     let pairs = 0;
@@ -107,8 +149,11 @@ export function computeFalseAlarmRates(
       for (let j = 0; j < values.length; j += 1) {
         if (i === j) continue;
         const mj = values[j]!;
+        const absDiff = Math.abs(mj - mi);
         pairs += 1;
-        if (Math.abs(mj - mi) / Math.abs(mi) > t) {
+        const relTriggered = absDiff / Math.abs(mi) > t;
+        const absTriggered = absFloor === undefined || absDiff > absFloor;
+        if (relTriggered && absTriggered) {
           alarms += 1;
         }
       }
@@ -120,6 +165,80 @@ export function computeFalseAlarmRates(
     };
   }
   return out;
+}
+
+/**
+ * Computes cross-job false-alarm rates over ALL ordered cross-job pairs:
+ * (base from A, PR from B) and (base from B, PR from A), excluding zero baselines.
+ */
+export function computeCrossJobFalseAlarmRates(
+  valuesA: readonly number[],
+  valuesB: readonly number[],
+  thresholds: readonly number[] = FALSE_ALARM_THRESHOLDS,
+  absFloor?: number
+): Record<string, FalseAlarmCell> {
+  const out: Record<string, FalseAlarmCell> = {};
+  for (const t of thresholds) {
+    const key = `${Math.round(t * 100)}%`;
+    let pairs = 0;
+    let alarms = 0;
+    const evalDir = (bases: readonly number[], prs: readonly number[]) => {
+      for (const base of bases) {
+        if (base === 0) continue;
+        for (const pr of prs) {
+          const absDiff = Math.abs(pr - base);
+          pairs += 1;
+          const relTriggered = absDiff / Math.abs(base) > t;
+          const absTriggered = absFloor === undefined || absDiff > absFloor;
+          if (relTriggered && absTriggered) {
+            alarms += 1;
+          }
+        }
+      }
+    };
+    evalDir(valuesA, valuesB);
+    evalDir(valuesB, valuesA);
+    out[key] = {
+      alarms,
+      pairs,
+      rate: pairs === 0 ? null : Number((alarms / pairs).toFixed(4)),
+    };
+  }
+  return out;
+}
+
+/**
+ * Extracts job-level CPU model(s) and median interleaved probe baselineMs across all runs.
+ */
+export function buildJobMetadata(
+  loaded: ReadonlyArray<{ condition: string; runs: readonly FlakeRunRecord[] }>
+): FlakeJobMetadata {
+  const modelSet = new Set<string>();
+  const baselineSamplesMs: number[] = [];
+
+  for (const { runs } of loaded) {
+    for (const run of runs) {
+      const model = run.results?.environment?.host?.cpuModel?.trim();
+      if (model) {
+        modelSet.add(model);
+      }
+      for (const pass of run.results?.passes ?? []) {
+        const b = pass.cpuThrottle.baselineMs;
+        if (typeof b === "number" && Number.isFinite(b) && b > 0) {
+          baselineSamplesMs.push(round4(b));
+        }
+      }
+    }
+  }
+
+  const cpuModels = [...modelSet].sort();
+  const med = quantileLinear(baselineSamplesMs, 0.5);
+  return {
+    cpuModels,
+    cpuModel: cpuModels.length > 0 ? cpuModels.join("; ") : null,
+    medianBaselineMs: med === null ? null : round4(med),
+    baselineSamplesMs,
+  };
 }
 
 function getMetricMedian(
@@ -178,11 +297,13 @@ export function analyzeConditionRuns(
       }
     }
 
+    const absFloor = METRIC_ABS_FLOORS[metric];
     const n = values.length;
     const validRunRate = totalRuns === 0 ? 0 : round4(n / totalRuns);
     if (n === 0) {
       return {
         metric,
+        absFloor,
         totalRuns,
         n,
         validRunRate,
@@ -195,6 +316,7 @@ export function analyzeConditionRuns(
         relRangeP90P10: null,
         values,
         falseAlarmRates: computeFalseAlarmRates(values, thresholds),
+        combinedFalseAlarmRates: computeFalseAlarmRates(values, thresholds, absFloor),
       };
     }
 
@@ -211,6 +333,7 @@ export function analyzeConditionRuns(
 
     return {
       metric,
+      absFloor,
       totalRuns,
       n,
       validRunRate,
@@ -223,6 +346,7 @@ export function analyzeConditionRuns(
       relRangeP90P10,
       values,
       falseAlarmRates: computeFalseAlarmRates(values, thresholds),
+      combinedFalseAlarmRates: computeFalseAlarmRates(values, thresholds, absFloor),
     };
   });
 
@@ -297,6 +421,9 @@ export function formatFlakeMarkdown(report: FlakeAnalysisReport): string {
   lines.push("# VitalTest Flakiness Study Report");
   lines.push("");
   lines.push(`Generated: \`${report.generatedAt}\``);
+  lines.push(
+    `Job CPU: \`${report.job.cpuModel ?? "unknown"}\` | Median probe baseline: \`${report.job.medianBaselineMs === null ? "n/a" : `${report.job.medianBaselineMs.toFixed(2)} ms`}\` (${report.job.baselineSamplesMs.length} sample(s))`
+  );
   lines.push("");
   lines.push("## CPU Throttle Verification Cost & Run Health");
   lines.push("");
@@ -340,7 +467,148 @@ export function formatFlakeMarkdown(report: FlakeAnalysisReport): string {
       });
       lines.push(`| \`${m.metric}\` | ${pairCount} | ${cells.join(" | ")} |`);
     }
+    lines.push("");
+    lines.push(
+      `**Combined ordered-pair false-alarm rate** (\`|m_j - m_i| / m_i > threshold AND |m_j - m_i| > floor\`, floors reused from \`UNSTABLE_MIN_SPREAD_*\`):`
+    );
+    lines.push("");
+    lines.push(`| Metric | Floor | Pairs | ${thHeaders.join(" | ")} |`);
+    lines.push(`|---|---:|---:|${thHeaders.map(() => "---:").join("|")}|`);
+    for (const m of c.metrics) {
+      const sampleKey = `${Math.round(report.thresholds[0]! * 100)}%`;
+      const pairCount = m.combinedFalseAlarmRates[sampleKey]?.pairs ?? 0;
+      const cells = report.thresholds.map((t) => {
+        const key = `${Math.round(t * 100)}%`;
+        return fmtPct(m.combinedFalseAlarmRates[key]?.rate ?? null);
+      });
+      lines.push(
+        `| \`${m.metric}\` | ${m.absFloor} | ${pairCount} | ${cells.join(" | ")} |`
+      );
+    }
   }
   lines.push("");
+  return lines.join("\n");
+}
+
+export interface CrossJobMetricComparison {
+  metric: FlakeMetricKey;
+  absFloor: number;
+  withinA: Record<string, FalseAlarmCell>;
+  withinB: Record<string, FalseAlarmCell>;
+  crossRelative: Record<string, FalseAlarmCell>;
+  withinACombined: Record<string, FalseAlarmCell>;
+  withinBCombined: Record<string, FalseAlarmCell>;
+  crossCombined: Record<string, FalseAlarmCell>;
+}
+
+export interface FlakeComparisonReport {
+  labelA: string;
+  labelB: string;
+  jobA: FlakeJobMetadata;
+  jobB: FlakeJobMetadata;
+  thresholds: number[];
+  conditions: Array<{
+    condition: string;
+    metrics: CrossJobMetricComparison[];
+  }>;
+}
+
+/**
+ * Pure cross-job comparison between two flake analysis.json reports.
+ * Compares within-job ordered-pair rates against all cross-job pairs (A->B and B->A).
+ */
+export function compareFlakeReports(
+  reportA: FlakeAnalysisReport,
+  reportB: FlakeAnalysisReport,
+  labelA: string = "job-A",
+  labelB: string = "job-B"
+): FlakeComparisonReport {
+  const thresholds = reportA.thresholds;
+  const mapB = new Map(reportB.conditions.map((c) => [c.condition, c]));
+  const conditions: FlakeComparisonReport["conditions"] = [];
+
+  for (const condA of reportA.conditions) {
+    const condB = mapB.get(condA.condition);
+    if (!condB) continue;
+    const metricsB = new Map(condB.metrics.map((m) => [m.metric, m]));
+    const metrics: CrossJobMetricComparison[] = [];
+
+    for (const mA of condA.metrics) {
+      const mB = metricsB.get(mA.metric);
+      if (!mB) continue;
+      const floor = METRIC_ABS_FLOORS[mA.metric];
+      metrics.push({
+        metric: mA.metric,
+        absFloor: floor,
+        withinA: computeFalseAlarmRates(mA.values, thresholds),
+        withinB: computeFalseAlarmRates(mB.values, thresholds),
+        crossRelative: computeCrossJobFalseAlarmRates(mA.values, mB.values, thresholds),
+        withinACombined: computeFalseAlarmRates(mA.values, thresholds, floor),
+        withinBCombined: computeFalseAlarmRates(mB.values, thresholds, floor),
+        crossCombined: computeCrossJobFalseAlarmRates(
+          mA.values,
+          mB.values,
+          thresholds,
+          floor
+        ),
+      });
+    }
+
+    conditions.push({ condition: condA.condition, metrics });
+  }
+
+  return {
+    labelA,
+    labelB,
+    jobA: reportA.job,
+    jobB: reportB.job,
+    thresholds,
+    conditions,
+  };
+}
+
+export function formatFlakeComparisonMarkdown(
+  comparison: FlakeComparisonReport
+): string {
+  const lines: string[] = [];
+  lines.push("# Cross-Job Flake Comparison");
+  lines.push("");
+  lines.push(
+    `- **${comparison.labelA}:** CPU \`${comparison.jobA.cpuModel ?? "unknown"}\`, median baseline \`${comparison.jobA.medianBaselineMs === null ? "n/a" : `${comparison.jobA.medianBaselineMs.toFixed(2)} ms`}\``
+  );
+  lines.push(
+    `- **${comparison.labelB}:** CPU \`${comparison.jobB.cpuModel ?? "unknown"}\`, median baseline \`${comparison.jobB.medianBaselineMs === null ? "n/a" : `${comparison.jobB.medianBaselineMs.toFixed(2)} ms`}\``
+  );
+
+  for (const cond of comparison.conditions) {
+    lines.push("");
+    lines.push(`## Condition: \`${cond.condition}\``);
+    for (const mode of [
+      { title: "Relative-only (`|m_j - m_i| / m_i > threshold`)", combined: false },
+      { title: "Combined (`relative > threshold AND |m_j - m_i| > floor`)", combined: true },
+    ] as const) {
+      lines.push("");
+      lines.push(`### ${mode.title}`);
+      lines.push("");
+      for (const t of comparison.thresholds) {
+        const key = `${Math.round(t * 100)}%`;
+        lines.push(`**Threshold > ${key}:**`);
+        lines.push("");
+        lines.push(
+          `| Metric | Floor | Within ${comparison.labelA} | Within ${comparison.labelB} | Cross-job (A↔B) |`
+        );
+        lines.push("|---|---:|---:|---:|---:|");
+        for (const m of cond.metrics) {
+          const wA = mode.combined ? m.withinACombined[key] : m.withinA[key];
+          const wB = mode.combined ? m.withinBCombined[key] : m.withinB[key];
+          const cr = mode.combined ? m.crossCombined[key] : m.crossRelative[key];
+          lines.push(
+            `| \`${m.metric}\` | ${mode.combined ? m.absFloor : "-"} | ${fmtPct(wA?.rate ?? null)} (${wA?.alarms ?? 0}/${wA?.pairs ?? 0}) | ${fmtPct(wB?.rate ?? null)} (${wB?.alarms ?? 0}/${wB?.pairs ?? 0}) | ${fmtPct(cr?.rate ?? null)} (${cr?.alarms ?? 0}/${cr?.pairs ?? 0}) |`
+          );
+        }
+        lines.push("");
+      }
+    }
+  }
   return lines.join("\n");
 }
