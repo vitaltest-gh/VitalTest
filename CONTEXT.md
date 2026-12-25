@@ -172,12 +172,20 @@ Done: `vitaltest run --flow fixtures/flows/basic.json --preset tier3-patchy-4g` 
 
 Known verified limitations (Step 1.3):
 - Under 3% packet loss (`tier3-patchy-4g`) with `netem`, LCP varied `6.48 s – 18.60 s` across 3 passes (`cv = 0.450`) on a deterministic fixture. Lossy presets are not suitable for median diffing. Current loss values are unverified placeholder assumptions (the updated TRAI MySpeed app states it measures latency, jitter, and packet loss, while legacy `data.gov.in` CSV exports only document throughput and signal strength; actual published export schemas have not yet been verified).
-- **Until Step 1.3b is resolved, CPU slowdown must NOT be presented as a verified feature.** Every result must record the **effective** CPU slowdown, not just the requested rate. CDP `Emulation.setCPUThrottlingRate({ rate: 4 })` intermittently drops to ~1x on fresh contexts in Chromium 159.0.8154.6 (seen in both `chromium_headless_shell` and full Chromium), and Chromium's `longtask` durations (hence TBT) are noisy under throttling for single short tasks.
+- **Until Step 1.3b is resolved, CPU slowdown must NOT be presented as a verified feature.** Claim wording for CPU: *"CPU throttling is verified per pass and effective slowdown is reported"* — never "emulates a specific phone".
+- Step 1.3b findings:
+  - VM (VirtualBox): CPU throttle in band in `10–16` of `20` trials (conditions `c1`–`c5`; `c4*` post+500ms was `10/20`, `c1` `13/20`, `c3` `16/20` host and `12/20` Docker `--cpus=2`).
+  - GitHub `ubuntu-latest`, two runs on different CPU models (`AMD EPYC 7763` and `9V45`): `20/20` in band for `c1` and `c3` in both runs, effective slowdown `3.93x–4.44x` for requested `4x`.
+  - Conclusion: the instability is VM-specific as far as tested; the reference environment is a GitHub-hosted runner; per-pass verification stays as a safeguard.
+  - **Not yet tested on the GitHub-hosted runner:** Docker `--cpus` limits, `tc netem`, and concurrent-load conditions (tracked in Step `1.3c`).
 - The shaping probe's `achievedDownloadKbps` reads low on short transfers at high RTT (TCP slow start).
 
-**1.3b — CURRENT: CPU throttle reliability**
-Diagnose why `Emulation.setCPUThrottlingRate` is intermittent across fresh contexts (controlled experiment script [`scripts/cpu-throttle-experiment.ts`](./scripts/cpu-throttle-experiment.ts), >= 20 trials per condition), and add per-pass verification recording effective slowdown (pre- and post-flow), requested rate, and `cpuThrottleVerified`, with invalid-pass exclusion, `<out>/invalid/` HAR retention, interleaved unthrottled baselines, and capped retry replacement (`MAX_CPU_THROTTLE_RETRIES = 5`).
-- Known failing test (split behind `RUN_CPU_THROTTLE_TESTS=1` so `RUN_BROWSER_TESTS=1` stays green without weakening any assertion): `scales fixed-work ?cpu=work wall-clock duration by at least 2.5x under 4x CPU throttling` in `packages/runner/src/smoke.browser.test.ts`. Fails intermittently because Chromium 159 `Emulation.setCPUThrottlingRate({ rate: 4 })` drops to ~1x on ~20% of fresh contexts (`c1`: 13/20, `c3`: 16/20 host, 12/20 Docker `--cpus=2`; see [`scripts/cpu-throttle-experiment.ts`](./scripts/cpu-throttle-experiment.ts)).
+**1.3b — DONE (experiment + per-pass verification safeguard): CPU throttle reliability**
+Controlled experiment ([`scripts/cpu-throttle-experiment.ts`](./scripts/cpu-throttle-experiment.ts)) established the instability is VM-specific as far as tested (see GitHub `ubuntu-latest` results above). Per-pass verification stays active as a safeguard: interleaved same-origin unthrottled baseline, pre- and post-flow probes, `cpuThrottleVerified`, `<out>/invalid/` HAR retention, and capped retries (`MAX_CPU_THROTTLE_RETRIES = 5`).
+- Known failing test on VirtualBox VM (kept strict behind `RUN_CPU_THROTTLE_TESTS=1` so `RUN_BROWSER_TESTS=1` stays green without weakening any assertion): `scales fixed-work ?cpu=work wall-clock duration by at least 2.5x under 4x CPU throttling` in `packages/runner/src/smoke.browser.test.ts`. See [`scripts/cpu-throttle-experiment.ts`](./scripts/cpu-throttle-experiment.ts).
+
+**1.3c — CURRENT: Verify real pipeline on GitHub-hosted runner**
+Add manual workflow [`.github/workflows/runner-verification.yml`](./.github/workflows/runner-verification.yml) verifying kernel modules (`sch_netem`, `ifb`), Docker + `tc netem` + CPU verification (`basic-heavy.json` under `none` and `3x` `netem`, plus both calibration presets), teardown (`tc qdisc show`), and [`scripts/summarize-results.ts`](./scripts/summarize-results.ts).
 
 **1.4 — flakiness harness + variance analysis**
 `vitaltest flake --flow ... --preset ... --runs 20` runs the same flow repeatedly and prints a table of mean, median, stdev, cv, min, max per metric.
@@ -194,4 +202,4 @@ A developer can point the CLI at a real multi-step flow, get trustworthy median 
 
 ## 9. Current focus
 
-**Step 1.3 DONE (network shaping only). Current: Step 1.3b (CPU throttle reliability).** Docker + `tc netem` shaping, cleanup, fallback, `--preset-file`, and both calibration presets are verified on Linux with pinned Node `24.23.0`. Until Step 1.3b is resolved, CPU slowdown must NOT be presented as a verified feature, and every result must record the effective slowdown (not just the requested rate). Next after Step 1.3b: Step 1.4 (flakiness harness), then Step 1.5 (filmstrip).
+**Step 1.3 DONE (network shaping only). Step 1.3b DONE (VM-specific instability confirmed; per-pass safeguard active). Current: Step 1.3c (verify full Docker + netem + CPU verification pipeline on GitHub-hosted runner).** Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone". Next after Step 1.3c: Step 1.4 (flakiness harness), then Step 1.5 (filmstrip).
