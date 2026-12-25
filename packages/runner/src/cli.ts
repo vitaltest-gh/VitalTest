@@ -52,6 +52,8 @@ program
 
       const fmt = (val: number | null, unit: string) =>
         val === null ? "null" : `${val.toFixed(1)} ${unit}`;
+      const fmtRatio = (val: number | null) =>
+        val === null ? "null" : `${val.toFixed(1)}x`;
 
       console.log(`VitalTest completed (${results.validPassCount}/${results.passCount} valid, ${results.passes.length} total attempt(s), ${results.cpuThrottleRetryCount} retry(ies), ${results.warmupPasses} warmup, ${wallTimeSec}s wall) -> ${opts.out}/results.json`);
       const presetOrigin =
@@ -75,7 +77,7 @@ program
       for (const p of results.passes) {
         const ct = p.cpuThrottle;
         console.log(
-          `  Attempt ${p.attempt}:  valid=${p.valid}, base=${fmt(ct.baselineMs, "ms")}, req=${ct.requestedRate}x, pre=${fmt(ct.preEffectiveSlowdown, "x")}, post=${fmt(ct.postEffectiveSlowdown, "x")}, verified=${ct.cpuThrottleVerified}`
+          `  Attempt ${p.attempt}:  valid=${p.valid}, base=${fmt(ct.baselineMs, "ms")}, req=${ct.requestedRate}x, pre=${fmtRatio(ct.preEffectiveSlowdown)}, post=${fmtRatio(ct.postEffectiveSlowdown)}, verified=${ct.cpuThrottleVerified}`
         );
       }
       console.log(`  LCP median:  ${fmt(results.metrics.lcpMs.median, "ms")}`);
