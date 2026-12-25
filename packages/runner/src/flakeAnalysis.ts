@@ -1,0 +1,346 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+export const FLAKE_METRICS = [
+  "lcpMs",
+  "fcpMs",
+  "tbtMs",
+  "clickToPaintMs.search",
+  "clickToPaintMs.add-to-cart",
+  "totalTransferredKb",
+  "jsHeapPeakMb",
+] as const;
+
+export type FlakeMetricKey = (typeof FLAKE_METRICS)[number];
+
+export const FALSE_ALARM_THRESHOLDS = [0.1, 0.2, 0.3, 0.5] as const;
+
+export interface FlakeRunRecord {
+  runId: string;
+  exitCode: number | null;
+  results: {
+    passCount: number;
+    validPassCount: number;
+    insufficientValidPasses: boolean;
+    metrics: {
+      lcpMs: { median: number | null };
+      fcpMs: { median: number | null };
+      tbtMs: { median: number | null };
+      totalTransferredKb: { median: number | null };
+      jsHeapPeakMb: { median: number | null };
+      clickToPaintMs: Record<string, { median: number | null }>;
+    };
+    passes: Array<{
+      cpuThrottle: {
+        cpuThrottleVerified: boolean;
+      };
+    }>;
+  } | null;
+}
+
+export interface FlakeMetricStats {
+  metric: FlakeMetricKey;
+  totalRuns: number;
+  n: number;
+  validRunRate: number;
+  mean: number | null;
+  median: number | null;
+  stdev: number | null;
+  cv: number | null;
+  min: number | null;
+  max: number | null;
+  relRangeP90P10: number | null;
+  values: number[];
+  falseAlarmRates: Record<string, { alarms: number; pairs: number; rate: number | null }>;
+}
+
+export interface FlakeConditionAnalysis {
+  condition: string;
+  totalRuns: number;
+  runsWithResults: number;
+  nonzeroExitRuns: number;
+  insufficientValidPassRuns: number;
+  totalAttempts: number;
+  invalidThrottleAttempts: number;
+  invalidThrottleShare: number | null;
+  meanAttemptsPerRun: number | null;
+  metrics: FlakeMetricStats[];
+}
+
+export interface FlakeAnalysisReport {
+  generatedAt: string;
+  thresholds: number[];
+  conditions: FlakeConditionAnalysis[];
+}
+
+/**
+ * Type-7 linear interpolation quantile (matches numpy.percentile / pandas.Series.quantile).
+ */
+export function quantileLinear(values: readonly number[], q: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  if (sorted.length === 1) return sorted[0]!;
+  const pos = q * (sorted.length - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo]!;
+  return sorted[lo]! + (pos - lo) * (sorted[hi]! - sorted[lo]!);
+}
+
+/**
+ * Computes ordered-pair false-alarm rate:
+ * over all ordered pairs (i != j) with m_i !== 0, fraction where |m_j - m_i| / m_i > threshold.
+ * Pairs with m_i === 0 are excluded from the denominator to avoid division by zero.
+ */
+export function computeFalseAlarmRates(
+  values: readonly number[],
+  thresholds: readonly number[] = FALSE_ALARM_THRESHOLDS
+): Record<string, { alarms: number; pairs: number; rate: number | null }> {
+  const out: Record<string, { alarms: number; pairs: number; rate: number | null }> = {};
+  for (const t of thresholds) {
+    const key = `${Math.round(t * 100)}%`;
+    let pairs = 0;
+    let alarms = 0;
+    for (let i = 0; i < values.length; i += 1) {
+      const mi = values[i]!;
+      if (mi === 0) continue;
+      for (let j = 0; j < values.length; j += 1) {
+        if (i === j) continue;
+        const mj = values[j]!;
+        pairs += 1;
+        if (Math.abs(mj - mi) / Math.abs(mi) > t) {
+          alarms += 1;
+        }
+      }
+    }
+    out[key] = {
+      alarms,
+      pairs,
+      rate: pairs === 0 ? null : Number((alarms / pairs).toFixed(4)),
+    };
+  }
+  return out;
+}
+
+function getMetricMedian(
+  results: NonNullable<FlakeRunRecord["results"]>,
+  metric: FlakeMetricKey
+): number | null {
+  if (metric === "clickToPaintMs.search") {
+    return results.metrics.clickToPaintMs["search"]?.median ?? null;
+  }
+  if (metric === "clickToPaintMs.add-to-cart") {
+    return results.metrics.clickToPaintMs["add-to-cart"]?.median ?? null;
+  }
+  return results.metrics[metric].median;
+}
+
+function round4(n: number): number {
+  return Number(n.toFixed(4));
+}
+
+export function analyzeConditionRuns(
+  condition: string,
+  runs: readonly FlakeRunRecord[],
+  thresholds: readonly number[] = FALSE_ALARM_THRESHOLDS
+): FlakeConditionAnalysis {
+  const totalRuns = runs.length;
+  let runsWithResults = 0;
+  let nonzeroExitRuns = 0;
+  let insufficientValidPassRuns = 0;
+  let totalAttempts = 0;
+  let invalidThrottleAttempts = 0;
+
+  for (const run of runs) {
+    if (run.exitCode !== null && run.exitCode !== 0) {
+      nonzeroExitRuns += 1;
+    }
+    if (!run.results) continue;
+    runsWithResults += 1;
+    if (run.results.insufficientValidPasses) {
+      insufficientValidPassRuns += 1;
+    }
+    for (const p of run.results.passes) {
+      totalAttempts += 1;
+      if (!p.cpuThrottle.cpuThrottleVerified) {
+        invalidThrottleAttempts += 1;
+      }
+    }
+  }
+
+  const metrics: FlakeMetricStats[] = FLAKE_METRICS.map((metric) => {
+    const values: number[] = [];
+    for (const run of runs) {
+      if (!run.results) continue;
+      const val = getMetricMedian(run.results, metric);
+      if (val !== null && Number.isFinite(val)) {
+        values.push(val);
+      }
+    }
+
+    const n = values.length;
+    const validRunRate = totalRuns === 0 ? 0 : round4(n / totalRuns);
+    if (n === 0) {
+      return {
+        metric,
+        totalRuns,
+        n,
+        validRunRate,
+        mean: null,
+        median: null,
+        stdev: null,
+        cv: null,
+        min: null,
+        max: null,
+        relRangeP90P10: null,
+        values,
+        falseAlarmRates: computeFalseAlarmRates(values, thresholds),
+      };
+    }
+
+    const mean = values.reduce((sum, x) => sum + x, 0) / n;
+    const median = quantileLinear(values, 0.5)!;
+    const variance = values.reduce((sum, x) => sum + (x - mean) ** 2, 0) / n;
+    const stdev = Math.sqrt(variance);
+    const cv = mean === 0 ? null : round4(stdev / Math.abs(mean));
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    const p10 = quantileLinear(values, 0.1)!;
+    const p90 = quantileLinear(values, 0.9)!;
+    const relRangeP90P10 = median === 0 ? null : round4((p90 - p10) / Math.abs(median));
+
+    return {
+      metric,
+      totalRuns,
+      n,
+      validRunRate,
+      mean: round4(mean),
+      median: round4(median),
+      stdev: round4(stdev),
+      cv,
+      min: round4(min),
+      max: round4(max),
+      relRangeP90P10,
+      values,
+      falseAlarmRates: computeFalseAlarmRates(values, thresholds),
+    };
+  });
+
+  return {
+    condition,
+    totalRuns,
+    runsWithResults,
+    nonzeroExitRuns,
+    insufficientValidPassRuns,
+    totalAttempts,
+    invalidThrottleAttempts,
+    invalidThrottleShare:
+      totalAttempts === 0 ? null : round4(invalidThrottleAttempts / totalAttempts),
+    meanAttemptsPerRun:
+      runsWithResults === 0 ? null : round4(totalAttempts / runsWithResults),
+    metrics,
+  };
+}
+
+export function loadConditionRunsFromDir(
+  baseDir: string,
+  conditions?: readonly string[]
+): Array<{ condition: string; runs: FlakeRunRecord[] }> {
+  const names =
+    conditions ??
+    readdirSync(baseDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name)
+      .sort();
+
+  return names.map((condition) => {
+    const condDir = join(baseDir, condition);
+    if (!existsSync(condDir)) {
+      return { condition, runs: [] };
+    }
+    const runDirs = readdirSync(condDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && d.name.startsWith("run-"))
+      .map((d) => d.name)
+      .sort();
+
+    const runs: FlakeRunRecord[] = runDirs.map((runId) => {
+      const exitPath = join(condDir, runId, "exit-code.txt");
+      const resultsPath = join(condDir, runId, "results.json");
+      let exitCode: number | null = null;
+      if (existsSync(exitPath)) {
+        const parsed = Number.parseInt(readFileSync(exitPath, "utf8").trim(), 10);
+        exitCode = Number.isFinite(parsed) ? parsed : null;
+      }
+      let results: FlakeRunRecord["results"] = null;
+      if (existsSync(resultsPath)) {
+        results = JSON.parse(
+          readFileSync(resultsPath, "utf8")
+        ) as FlakeRunRecord["results"];
+      }
+      return { runId, exitCode, results };
+    });
+
+    return { condition, runs };
+  });
+}
+
+function fmt(val: number | null, digits: number = 2): string {
+  return val === null ? "n/a" : val.toFixed(digits);
+}
+
+function fmtPct(val: number | null): string {
+  return val === null ? "n/a" : `${(val * 100).toFixed(1)}%`;
+}
+
+export function formatFlakeMarkdown(report: FlakeAnalysisReport): string {
+  const lines: string[] = [];
+  lines.push("# VitalTest Flakiness Study Report");
+  lines.push("");
+  lines.push(`Generated: \`${report.generatedAt}\``);
+  lines.push("");
+  lines.push("## CPU Throttle Verification Cost & Run Health");
+  lines.push("");
+  lines.push(
+    "| Condition | Runs | Results | Non-zero exit | Insufficient valid | Total attempts | Invalid throttle attempts | Invalid share | Mean attempts/run |"
+  );
+  lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+  for (const c of report.conditions) {
+    lines.push(
+      `| \`${c.condition}\` | ${c.totalRuns} | ${c.runsWithResults} | ${c.nonzeroExitRuns} | ${c.insufficientValidPassRuns} | ${c.totalAttempts} | ${c.invalidThrottleAttempts} | ${fmtPct(c.invalidThrottleShare)} | ${fmt(c.meanAttemptsPerRun)} |`
+    );
+  }
+
+  for (const c of report.conditions) {
+    lines.push("");
+    lines.push(`## Condition: \`${c.condition}\``);
+    lines.push("");
+    lines.push(
+      "| Metric | n / total | Valid rate | Mean | Median | Stdev | CV | Min | Max | (P90-P10)/Med |"
+    );
+    lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    for (const m of c.metrics) {
+      lines.push(
+        `| \`${m.metric}\` | ${m.n}/${m.totalRuns} | ${fmtPct(m.validRunRate)} | ${fmt(m.mean)} | ${fmt(m.median)} | ${fmt(m.stdev)} | ${fmt(m.cv, 3)} | ${fmt(m.min)} | ${fmt(m.max)} | ${fmt(m.relRangeP90P10, 3)} |`
+      );
+    }
+    lines.push("");
+    lines.push(
+      `**Ordered-pair false-alarm rate** (\`|m_j - m_i| / m_i > threshold\`, pairs with \`m_i == 0\` excluded):`
+    );
+    lines.push("");
+    const thHeaders = report.thresholds.map((t) => `> ${Math.round(t * 100)}%`);
+    lines.push(`| Metric | Pairs | ${thHeaders.join(" | ")} |`);
+    lines.push(`|---|---:|${thHeaders.map(() => "---:").join("|")}|`);
+    for (const m of c.metrics) {
+      const sampleKey = `${Math.round(report.thresholds[0]! * 100)}%`;
+      const pairCount = m.falseAlarmRates[sampleKey]?.pairs ?? 0;
+      const cells = report.thresholds.map((t) => {
+        const key = `${Math.round(t * 100)}%`;
+        return fmtPct(m.falseAlarmRates[key]?.rate ?? null);
+      });
+      lines.push(`| \`${m.metric}\` | ${pairCount} | ${cells.join(" | ")} |`);
+    }
+  }
+  lines.push("");
+  return lines.join("\n");
+}
