@@ -1,0 +1,408 @@
+{
+  "source_dir": "data/raw/trai",
+  "file_count": 25,
+  "total_size_bytes": 2704384,
+  "total_rows": 64231,
+  "files": [
+    {
+      "filename": "trai_andhra_pradesh_airtel_2025.csv",
+      "sha256": "3387d3203448886f5e2a41596ee440d3d5f74b1b674796c55b05c9b13efd9066",
+      "size_bytes": 189685,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 3830
+    },
+    {
+      "filename": "trai_andhra_pradesh_jio_2025.csv",
+      "sha256": "469a4175cc128d567e8916fdfe255e27b5f6e0f8061167cbbc2432ef794772fa",
+      "size_bytes": 167557,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 3607
+    },
+    {
+      "filename": "trai_andhra_pradesh_vi_india_2025.csv",
+      "sha256": "e7bca1c7707a0bf49fd3139152e7b14a1531fba2e12f8af4f1443c6004486512",
+      "size_bytes": 28481,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 553
+    },
+    {
+      "filename": "trai_assam_airtel_2025.csv",
+      "sha256": "b26230e2fc40f518b55427f34c749127312cf19ae936f8c79d5767ebadb839d7",
+      "size_bytes": 34338,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 844
+    },
+    {
+      "filename": "trai_assam_jio_2025.csv",
+      "sha256": "3a5bf857b118ef2ee02ff8f1ec082ce14dd787e311381d98db997382973b3d03",
+      "size_bytes": 153518,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 4099
+    },
+    {
+      "filename": "trai_assam_vi_india_2025.csv",
+      "sha256": "b30ecc0d4bd14afc6b37e3d28334aaf6836a563356df16430615b3caf554d631",
+      "size_bytes": 5805,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 135
+    },
+    {
+      "filename": "trai_bihar_airtel_2025.csv",
+      "sha256": "9898d56fa61a258574dcb65310e8e1ba46fc4e19a04804ba52e0994fe689b293",
+      "size_bytes": 114466,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 2811
+    },
+    {
+      "filename": "trai_bihar_bsnl_2022.csv",
+      "sha256": "330cf866c615e81445e2c99531ff7f20a88aaf641ad66954e93c36cf599e2262",
+      "size_bytes": 670,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 16
+    },
+    {
+      "filename": "trai_bihar_jio_2025.csv",
+      "sha256": "23284d6ec012bacd393e37cad8cc5170cd9abe6ad15811fe53fc48fac2316100",
+      "size_bytes": 532555,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 14204
+    },
+    {
+      "filename": "trai_bihar_vi_india_2025.csv",
+      "sha256": "c1a088d39de5cba8272081e6b8c5f182b136b6fa670863569d6300d4725988c9",
+      "size_bytes": 14643,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 341
+    },
+    {
+      "filename": "trai_karnataka_airtel_2025.csv",
+      "sha256": "3da155709665e125acad9acaa85d0186d3f6c30f04e523a555658e958a909633",
+      "size_bytes": 78820,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 1767
+    },
+    {
+      "filename": "trai_karnataka_jio_2025.csv",
+      "sha256": "c55886c359b9693aa91a9284540372b20c19cb4b140862628af043d265c48349",
+      "size_bytes": 226554,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 5467
+    },
+    {
+      "filename": "trai_karnataka_vi_india_2025.csv",
+      "sha256": "46da42649f83595703ffaafa6f464ce8bcfc94ad890c024099aca061d38aee1e",
+      "size_bytes": 17708,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 380
+    },
+    {
+      "filename": "trai_madhya_pradesh_airtel_2025.csv",
+      "sha256": "1f437515f00d30f779930ce2791066dc86b56167007e566560fd2254d0500494",
+      "size_bytes": 87133,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 1756
+    },
+    {
+      "filename": "trai_madhya_pradesh_jio_2025.csv",
+      "sha256": "c9c64ae7271fcf61fee9f6e8c42043112156065d5dd7979b19170b856ee4da54",
+      "size_bytes": 163988,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 3528
+    },
+    {
+      "filename": "trai_madhya_pradesh_vi_india_2025.csv",
+      "sha256": "c8c73b4de538c0e2f421817c2744e0ccd8993a9ead9f504ea3c02915df304f2e",
+      "size_bytes": 76874,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 1490
+    },
+    {
+      "filename": "trai_orissa_airtel_2025.csv",
+      "sha256": "9730fb822ec46265aeade9db9c6ecdbc8386f362f0e157ddd7df4793adaf5c94",
+      "size_bytes": 68817,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 1648
+    },
+    {
+      "filename": "trai_orissa_jio_2025.csv",
+      "sha256": "29308f32c8de3e8e332b16ac2ca079dd4fb2e160f47e0ee930b6e6f60a6d6de9",
+      "size_bytes": 69475,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 1805
+    },
+    {
+      "filename": "trai_orissa_vi_india_2025.csv",
+      "sha256": "3c4691a0051c7a920cdde8671182628ff67e00f2e119a3111f39aa67785249d5",
+      "size_bytes": 7217,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 165
+    },
+    {
+      "filename": "trai_rajasthan_airtel_2025.csv",
+      "sha256": "7a88aca882de125c007724464e4fd9b029cc13e09d2a75f8b1d7f4d178ca9394",
+      "size_bytes": 101348,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 2266
+    },
+    {
+      "filename": "trai_rajasthan_jio_2025.csv",
+      "sha256": "4fd65127c88d01449c37b18224c59ca2e774cacc3f683cdd5df51446bc589280",
+      "size_bytes": 168633,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 4073
+    },
+    {
+      "filename": "trai_rajasthan_vi_india_2025.csv",
+      "sha256": "36f7581a0b399c1a084dabed34da0098e8ffb63b5d6c1a0b39facf86e8065ed3",
+      "size_bytes": 41243,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 884
+    },
+    {
+      "filename": "trai_up_east_airtel_2025.csv",
+      "sha256": "77208b862ec7591d75affb1c817b8db3f1cbaf6aa2aacdbed2122e39919834a2",
+      "size_bytes": 141100,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 3306
+    },
+    {
+      "filename": "trai_up_east_jio_2025.csv",
+      "sha256": "0377714325680d94b356bc0fc708e0a29f4ac0919c9ed1001d4a19e1804bbc5e",
+      "size_bytes": 158159,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 4010
+    },
+    {
+      "filename": "trai_up_east_vi_india_2025.csv",
+      "sha256": "5570b99e2b836159005ecd2f2f281f7af73e7c569c371c4031fb76d647a537e1",
+      "size_bytes": 55597,
+      "header": [
+        "operator",
+        "technology",
+        "download",
+        "speed_kbps",
+        "signal_strength",
+        "lsa",
+        "month",
+        "year"
+      ],
+      "row_count": 1246
+    }
+  ]
+}

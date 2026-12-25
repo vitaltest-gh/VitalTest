@@ -8,3 +8,7 @@ coverage/
 .env.*
 !.env.example
 .DS_Store
+data/raw/
+__pycache__/
+*.pyc
+.venv/

@@ -1,0 +1,402 @@
+{
+  "rule": {
+    "allowed_lsas": [
+      "Andhra Pradesh",
+      "Assam",
+      "Bihar",
+      "Karnataka",
+      "Madhya Pradesh",
+      "Orissa",
+      "Rajasthan",
+      "UP East"
+    ],
+    "allowed_operators": [
+      "AIRTEL",
+      "JIO",
+      "Vi India"
+    ],
+    "allowed_year_months": [
+      [
+        2025,
+        2
+      ],
+      [
+        2025,
+        3
+      ]
+    ],
+    "allowed_technology": "4G",
+    "clean_signal_min_dbm": -72,
+    "clean_bin_min_n": 30,
+    "clean_bin_dl_median_min_kbps": 50000.0,
+    "weak_signal_max_dbm": -100,
+    "quantile_method": "linear_type_7_matches_pandas_default"
+  },
+  "stage_counts": {
+    "total_raw_rows_all_files": 64231,
+    "excluded_non_cohort_lsa_op_date": 16,
+    "excluded_non_4g": 5,
+    "cohort_rows_before_cleaning": 64210,
+    "rows_removed_by_cleaning": 16741,
+    "cleaned_rows_total": 47469,
+    "cleaned_rows_dl": 23651,
+    "cleaned_rows_ul": 23818,
+    "dropped_bin_count": 23,
+    "files_with_drops": [
+      "trai_andhra_pradesh_jio_2025.csv",
+      "trai_bihar_jio_2025.csv",
+      "trai_karnataka_jio_2025.csv",
+      "trai_rajasthan_jio_2025.csv"
+    ]
+  },
+  "cleaned_pooled": {
+    "download_kbps": {
+      "n": 23651,
+      "p10": 1850.0,
+      "p20": 4087.0,
+      "p25": 5386.5,
+      "p50": 12790.0,
+      "mean": 18895.53
+    },
+    "upload_kbps": {
+      "n": 23818,
+      "p10": 322.7,
+      "p20": 802.0,
+      "p25": 1107.0,
+      "p50": 3670.5,
+      "mean": 7156.88
+    }
+  },
+  "raw_pooled": {
+    "download_kbps": {
+      "n": 32022,
+      "p10": 2532.2,
+      "p20": 5898.0,
+      "p25": 7682.0,
+      "p50": 20041.5,
+      "mean": 32205.89
+    },
+    "upload_kbps": {
+      "n": 32188,
+      "p10": 465.0,
+      "p20": 1248.0,
+      "p25": 1780.0,
+      "p50": 4910.0,
+      "mean": 7175.35
+    }
+  },
+  "weak_signal_cleaned": {
+    "download_kbps": {
+      "n": 8388,
+      "p10": 1454.4,
+      "p20": 3019.6,
+      "p25": 3959.0,
+      "p50": 9375.0,
+      "mean": 14150.93
+    },
+    "upload_kbps": {
+      "n": 8432,
+      "p10": 242.0,
+      "p20": 500.0,
+      "p25": 655.75,
+      "p50": 1675.0,
+      "mean": 3368.34
+    }
+  },
+  "equal_weight_by_circle_cleaned": {
+    "download_kbps": {
+      "circle_count": 8,
+      "p10": 1881.91,
+      "p20": 4176.65,
+      "p25": 5452.25,
+      "p50": 13012.5,
+      "mean": 18960.91
+    },
+    "upload_kbps": {
+      "circle_count": 8,
+      "p10": 319.49,
+      "p20": 811.85,
+      "p25": 1113.59,
+      "p50": 3692.62,
+      "mean": 7164.48
+    }
+  },
+  "dropped_bins": [
+    {
+      "lsa": "Andhra Pradesh",
+      "operator": "JIO",
+      "signal_dbm": -65,
+      "n_total": 244,
+      "n_dl": 122,
+      "n_ul": 122,
+      "dl_median_kbps": 66803.0,
+      "files": [
+        "trai_andhra_pradesh_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Andhra Pradesh",
+      "operator": "JIO",
+      "signal_dbm": -64,
+      "n_total": 58,
+      "n_dl": 29,
+      "n_ul": 29,
+      "dl_median_kbps": 67755.0,
+      "files": [
+        "trai_andhra_pradesh_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Andhra Pradesh",
+      "operator": "JIO",
+      "signal_dbm": -59,
+      "n_total": 66,
+      "n_dl": 33,
+      "n_ul": 33,
+      "dl_median_kbps": 81969.0,
+      "files": [
+        "trai_andhra_pradesh_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Bihar",
+      "operator": "JIO",
+      "signal_dbm": -56,
+      "n_total": 156,
+      "n_dl": 78,
+      "n_ul": 78,
+      "dl_median_kbps": 67987.5,
+      "files": [
+        "trai_bihar_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Bihar",
+      "operator": "JIO",
+      "signal_dbm": -55,
+      "n_total": 6596,
+      "n_dl": 3298,
+      "n_ul": 3298,
+      "dl_median_kbps": 81937.0,
+      "files": [
+        "trai_bihar_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Bihar",
+      "operator": "JIO",
+      "signal_dbm": -54,
+      "n_total": 1174,
+      "n_dl": 587,
+      "n_ul": 587,
+      "dl_median_kbps": 68977.0,
+      "files": [
+        "trai_bihar_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Bihar",
+      "operator": "JIO",
+      "signal_dbm": -53,
+      "n_total": 3578,
+      "n_dl": 1788,
+      "n_ul": 1790,
+      "dl_median_kbps": 69253.5,
+      "files": [
+        "trai_bihar_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Karnataka",
+      "operator": "JIO",
+      "signal_dbm": -70,
+      "n_total": 249,
+      "n_dl": 125,
+      "n_ul": 124,
+      "dl_median_kbps": 63284.0,
+      "files": [
+        "trai_karnataka_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Karnataka",
+      "operator": "JIO",
+      "signal_dbm": -69,
+      "n_total": 2907,
+      "n_dl": 1454,
+      "n_ul": 1453,
+      "dl_median_kbps": 81308.0,
+      "files": [
+        "trai_karnataka_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Karnataka",
+      "operator": "JIO",
+      "signal_dbm": -68,
+      "n_total": 110,
+      "n_dl": 55,
+      "n_ul": 55,
+      "dl_median_kbps": 70281.0,
+      "files": [
+        "trai_karnataka_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Karnataka",
+      "operator": "JIO",
+      "signal_dbm": -65,
+      "n_total": 72,
+      "n_dl": 36,
+      "n_ul": 36,
+      "dl_median_kbps": 57495.0,
+      "files": [
+        "trai_karnataka_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Karnataka",
+      "operator": "JIO",
+      "signal_dbm": -64,
+      "n_total": 40,
+      "n_dl": 20,
+      "n_ul": 20,
+      "dl_median_kbps": 60914.5,
+      "files": [
+        "trai_karnataka_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Karnataka",
+      "operator": "JIO",
+      "signal_dbm": -63,
+      "n_total": 80,
+      "n_dl": 40,
+      "n_ul": 40,
+      "dl_median_kbps": 61109.0,
+      "files": [
+        "trai_karnataka_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Karnataka",
+      "operator": "JIO",
+      "signal_dbm": -62,
+      "n_total": 98,
+      "n_dl": 49,
+      "n_ul": 49,
+      "dl_median_kbps": 77716.0,
+      "files": [
+        "trai_karnataka_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Karnataka",
+      "operator": "JIO",
+      "signal_dbm": -61,
+      "n_total": 56,
+      "n_dl": 28,
+      "n_ul": 28,
+      "dl_median_kbps": 69358.5,
+      "files": [
+        "trai_karnataka_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Rajasthan",
+      "operator": "JIO",
+      "signal_dbm": -64,
+      "n_total": 135,
+      "n_dl": 68,
+      "n_ul": 67,
+      "dl_median_kbps": 74347.5,
+      "files": [
+        "trai_rajasthan_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Rajasthan",
+      "operator": "JIO",
+      "signal_dbm": -63,
+      "n_total": 360,
+      "n_dl": 179,
+      "n_ul": 181,
+      "dl_median_kbps": 81532.0,
+      "files": [
+        "trai_rajasthan_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Rajasthan",
+      "operator": "JIO",
+      "signal_dbm": -62,
+      "n_total": 241,
+      "n_dl": 121,
+      "n_ul": 120,
+      "dl_median_kbps": 68574.0,
+      "files": [
+        "trai_rajasthan_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Rajasthan",
+      "operator": "JIO",
+      "signal_dbm": -61,
+      "n_total": 240,
+      "n_dl": 120,
+      "n_ul": 120,
+      "dl_median_kbps": 68682.5,
+      "files": [
+        "trai_rajasthan_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Rajasthan",
+      "operator": "JIO",
+      "signal_dbm": -60,
+      "n_total": 114,
+      "n_dl": 57,
+      "n_ul": 57,
+      "dl_median_kbps": 69227.0,
+      "files": [
+        "trai_rajasthan_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Rajasthan",
+      "operator": "JIO",
+      "signal_dbm": -58,
+      "n_total": 38,
+      "n_dl": 19,
+      "n_ul": 19,
+      "dl_median_kbps": 70710.0,
+      "files": [
+        "trai_rajasthan_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Rajasthan",
+      "operator": "JIO",
+      "signal_dbm": -57,
+      "n_total": 72,
+      "n_dl": 36,
+      "n_ul": 36,
+      "dl_median_kbps": 81787.5,
+      "files": [
+        "trai_rajasthan_jio_2025.csv"
+      ]
+    },
+    {
+      "lsa": "Rajasthan",
+      "operator": "JIO",
+      "signal_dbm": -56,
+      "n_total": 57,
+      "n_dl": 29,
+      "n_ul": 28,
+      "dl_median_kbps": 74221.0,
+      "files": [
+        "trai_rajasthan_jio_2025.csv"
+      ]
+    }
+  ]
+}
