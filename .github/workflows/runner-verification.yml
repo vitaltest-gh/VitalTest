@@ -1,0 +1,250 @@
+name: Runner Verification (Docker + netem)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (2026-07-20)
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (2026-11-03)
+        with:
+          version: "12.27.0"
+
+      - name: Set up Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (2026-12-02)
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Record runner environment
+        run: |
+          {
+            echo "### Runner environment"
+            echo '```text'
+            echo "uname -r: $(uname -r)"
+            echo "nproc: $(nproc)"
+            echo "CPU: $(grep -m1 'model name' /proc/cpuinfo || echo unknown)"
+            echo "docker: $(docker --version)"
+            echo "node: $(node -v)"
+            echo "pnpm: $(pnpm -v)"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check kernel modules (sch_netem, ifb)
+        id: kernel
+        run: |
+          set +e
+          sudo modprobe sch_netem
+          NETEM_RC=$?
+          sudo modprobe ifb numifbs=1
+          IFB_RC=$?
+          LSMOD_OUT="$(lsmod | grep -E 'netem|ifb')"
+          LSMOD_RC=$?
+          set -e
+
+          echo "netem_rc=$NETEM_RC" >> "$GITHUB_OUTPUT"
+          echo "ifb_rc=$IFB_RC" >> "$GITHUB_OUTPUT"
+
+          if [ "$NETEM_RC" -eq 0 ] && [ "$IFB_RC" -eq 0 ]; then
+            echo "netem_ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "netem_ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          {
+            echo "### Kernel module check"
+            echo '```text'
+            echo "modprobe sch_netem exit code: $NETEM_RC"
+            echo "modprobe ifb numifbs=1 exit code: $IFB_RC"
+            echo "lsmod grep exit code: $LSMOD_RC"
+            echo "${LSMOD_OUT:-<no matching modules loaded>}"
+            echo '```'
+            if [ "$NETEM_RC" -ne 0 ] || [ "$IFB_RC" -ne 0 ]; then
+              echo "> **WARNING:** Required kernel module(s) unavailable on this runner. Skipping netem steps and marking workflow FAILED at the end."
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Build Docker image and start fixture container
+        run: |
+          mkdir -p out/verify
+          docker compose -f docker/docker-compose.yml build fixture
+          docker compose -f docker/docker-compose.yml up -d --wait fixture
+          sed 's|http://localhost:4173|http://fixture:4173|g' fixtures/flows/basic-heavy.json > out/verify/basic-heavy-docker.json
+
+      - name: Run basic-heavy (--shaping none, tier3-patchy-4g)
+        id: run_none
+        continue-on-error: true
+        run: |
+          mkdir -p out/verify/heavy-none
+          set +e
+          docker run --rm --init --ipc=host --memory 2048m --cpus 2 \
+            --network docker_vitaltest \
+            -v "$PWD/out/verify/basic-heavy-docker.json:/tmp/flow.json:ro" \
+            -v "$PWD/out/verify/heavy-none:/app/out" \
+            vitaltest-runner:1.65.2 \
+            run --flow /tmp/flow.json --preset tier3-patchy-4g \
+            --shaping none --passes 3 --warmup 1 --out /app/out
+          RC=$?
+          set -e
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          echo "heavy-none exit code: $RC"
+          exit "$RC"
+
+      - name: Run basic-heavy (--shaping netem, tier3-patchy-4g, run 1)
+        id: run_netem_1
+        if: steps.kernel.outputs.netem_ok == 'true'
+        continue-on-error: true
+        run: |
+          mkdir -p out/verify/heavy-netem-1
+          set +e
+          docker run --rm --init --ipc=host --cap-add=NET_ADMIN --memory 2048m --cpus 2 \
+            --network docker_vitaltest \
+            -v "$PWD/out/verify/basic-heavy-docker.json:/tmp/flow.json:ro" \
+            -v "$PWD/out/verify/heavy-netem-1:/app/out" \
+            --entrypoint sh vitaltest-runner:1.65.2 -c \
+            'node packages/runner/bin/vitaltest.mjs run --flow /tmp/flow.json --preset tier3-patchy-4g --shaping netem --passes 3 --warmup 1 --out /app/out; RC=$?; echo "=== teardown tc qdisc show ==="; tc qdisc show; exit $RC'
+          RC=$?
+          set -e
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          echo "heavy-netem-1 exit code: $RC"
+          exit "$RC"
+
+      - name: Run basic-heavy (--shaping netem, tier3-patchy-4g, run 2)
+        id: run_netem_2
+        if: steps.kernel.outputs.netem_ok == 'true'
+        continue-on-error: true
+        run: |
+          mkdir -p out/verify/heavy-netem-2
+          set +e
+          docker run --rm --init --ipc=host --cap-add=NET_ADMIN --memory 2048m --cpus 2 \
+            --network docker_vitaltest \
+            -v "$PWD/out/verify/basic-heavy-docker.json:/tmp/flow.json:ro" \
+            -v "$PWD/out/verify/heavy-netem-2:/app/out" \
+            --entrypoint sh vitaltest-runner:1.65.2 -c \
+            'node packages/runner/bin/vitaltest.mjs run --flow /tmp/flow.json --preset tier3-patchy-4g --shaping netem --passes 3 --warmup 1 --out /app/out; RC=$?; echo "=== teardown tc qdisc show ==="; tc qdisc show; exit $RC'
+          RC=$?
+          set -e
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          echo "heavy-netem-2 exit code: $RC"
+          exit "$RC"
+
+      - name: Run basic-heavy (--shaping netem, tier3-patchy-4g, run 3)
+        id: run_netem_3
+        if: steps.kernel.outputs.netem_ok == 'true'
+        continue-on-error: true
+        run: |
+          mkdir -p out/verify/heavy-netem-3
+          set +e
+          docker run --rm --init --ipc=host --cap-add=NET_ADMIN --memory 2048m --cpus 2 \
+            --network docker_vitaltest \
+            -v "$PWD/out/verify/basic-heavy-docker.json:/tmp/flow.json:ro" \
+            -v "$PWD/out/verify/heavy-netem-3:/app/out" \
+            --entrypoint sh vitaltest-runner:1.65.2 -c \
+            'node packages/runner/bin/vitaltest.mjs run --flow /tmp/flow.json --preset tier3-patchy-4g --shaping netem --passes 3 --warmup 1 --out /app/out; RC=$?; echo "=== teardown tc qdisc show ==="; tc qdisc show; exit $RC'
+          RC=$?
+          set -e
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          echo "heavy-netem-3 exit code: $RC"
+          exit "$RC"
+
+      - name: Run calibration-rate-only (--shaping netem)
+        id: run_cal_rate
+        if: steps.kernel.outputs.netem_ok == 'true'
+        continue-on-error: true
+        run: |
+          mkdir -p out/verify/calibration-rate-only
+          set +e
+          docker run --rm --init --ipc=host --cap-add=NET_ADMIN --memory 2048m --cpus 2 \
+            --network docker_vitaltest \
+            -v "$PWD/fixtures/presets/calibration-rate-only.json:/tmp/preset.json:ro" \
+            -v "$PWD/out/verify/calibration-rate-only:/app/out" \
+            --entrypoint sh vitaltest-runner:1.65.2 -c \
+            'node packages/runner/bin/vitaltest.mjs run --url http://fixture:4173/?weight=light --preset-file /tmp/preset.json --shaping netem --passes 3 --warmup 1 --out /app/out; RC=$?; echo "=== teardown tc qdisc show ==="; tc qdisc show; exit $RC'
+          RC=$?
+          set -e
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          echo "calibration-rate-only exit code: $RC"
+          exit "$RC"
+
+      - name: Run calibration-latency-only (--shaping netem)
+        id: run_cal_lat
+        if: steps.kernel.outputs.netem_ok == 'true'
+        continue-on-error: true
+        run: |
+          mkdir -p out/verify/calibration-latency-only
+          set +e
+          docker run --rm --init --ipc=host --cap-add=NET_ADMIN --memory 2048m --cpus 2 \
+            --network docker_vitaltest \
+            -v "$PWD/fixtures/presets/calibration-latency-only.json:/tmp/preset.json:ro" \
+            -v "$PWD/out/verify/calibration-latency-only:/app/out" \
+            --entrypoint sh vitaltest-runner:1.65.2 -c \
+            'node packages/runner/bin/vitaltest.mjs run --url http://fixture:4173/?weight=light --preset-file /tmp/preset.json --shaping netem --passes 3 --warmup 1 --out /app/out; RC=$?; echo "=== teardown tc qdisc show ==="; tc qdisc show; exit $RC'
+          RC=$?
+          set -e
+          echo "rc=$RC" >> "$GITHUB_OUTPUT"
+          echo "calibration-latency-only exit code: $RC"
+          exit "$RC"
+
+      - name: Stop fixture container
+        if: always()
+        run: docker compose -f docker/docker-compose.yml down
+
+      - name: Write results summary
+        if: always()
+        run: |
+          {
+            echo "## Runner Verification Summary"
+            echo ""
+            echo "Exit codes: none=\`${{ steps.run_none.outputs.rc || 'skipped' }}\`, netem1=\`${{ steps.run_netem_1.outputs.rc || 'skipped' }}\`, netem2=\`${{ steps.run_netem_2.outputs.rc || 'skipped' }}\`, netem3=\`${{ steps.run_netem_3.outputs.rc || 'skipped' }}\`, cal-rate=\`${{ steps.run_cal_rate.outputs.rc || 'skipped' }}\`, cal-lat=\`${{ steps.run_cal_lat.outputs.rc || 'skipped' }}\`"
+            echo ""
+            packages/runner/node_modules/.bin/tsx scripts/summarize-results.ts \
+              "basic-heavy (none)=out/verify/heavy-none/results.json" \
+              "basic-heavy (netem #1)=out/verify/heavy-netem-1/results.json" \
+              "basic-heavy (netem #2)=out/verify/heavy-netem-2/results.json" \
+              "basic-heavy (netem #3)=out/verify/heavy-netem-3/results.json" \
+              "calibration-rate-only (netem)=out/verify/calibration-rate-only/results.json" \
+              "calibration-latency-only (netem)=out/verify/calibration-latency-only/results.json"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload out/ artifact (including invalid HARs)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (2026-10-07)
+        with:
+          name: runner-verification-out
+          path: out/verify/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Enforce overall pass/fail
+        if: always()
+        run: |
+          if [ "${{ steps.kernel.outputs.netem_ok }}" != "true" ]; then
+            echo "FAIL: sch_netem or ifb kernel module was unavailable." >&2
+            exit 1
+          fi
+          for rc in \
+            "${{ steps.run_none.outputs.rc }}" \
+            "${{ steps.run_netem_1.outputs.rc }}" \
+            "${{ steps.run_netem_2.outputs.rc }}" \
+            "${{ steps.run_netem_3.outputs.rc }}" \
+            "${{ steps.run_cal_rate.outputs.rc }}" \
+            "${{ steps.run_cal_lat.outputs.rc }}"; do
+            if [ "$rc" != "0" ]; then
+              echo "FAIL: one or more verification runs exited non-zero (rc=$rc)." >&2
+              exit 1
+            fi
+          done
+          echo "All verification runs passed."
