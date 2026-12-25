@@ -1,0 +1,112 @@
+name: Sensitivity Study (Step 1.4b)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: "Number of interleaved rounds per (condition, variant)"
+        required: false
+        default: "10"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  sensitivity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (2026-07-20)
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (2026-11-03)
+        with:
+          version: "12.27.0"
+
+      - name: Set up Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (2026-12-02)
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Record runner environment
+        run: |
+          {
+            echo "### Runner environment"
+            echo '```text'
+            echo "uname -r: $(uname -r)"
+            echo "nproc: $(nproc)"
+            echo "CPU: $(grep -m1 'model name' /proc/cpuinfo || echo unknown)"
+            echo "docker: $(docker --version)"
+            echo "runs: ${{ inputs.runs }}"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check kernel modules (sch_netem, ifb)
+        run: |
+          set +e
+          sudo modprobe sch_netem
+          NETEM_RC=$?
+          sudo modprobe ifb numifbs=1
+          IFB_RC=$?
+          LSMOD_OUT="$(lsmod | grep -E 'netem|ifb')"
+          set -e
+
+          if [ "$NETEM_RC" -ne 0 ] || [ "$IFB_RC" -ne 0 ]; then
+            echo "ERROR: Required kernel module(s) unavailable (sch_netem=$NETEM_RC, ifb=$IFB_RC)." >&2
+            echo "> **ERROR:** sch_netem=$NETEM_RC, ifb=$IFB_RC unavailable on runner." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          {
+            echo "### Kernel modules"
+            echo '```text'
+            echo "modprobe sch_netem exit code: $NETEM_RC"
+            echo "modprobe ifb numifbs=1 exit code: $IFB_RC"
+            echo "$LSMOD_OUT"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Build Docker image and start fixture container
+        run: |
+          docker compose -f docker/docker-compose.yml build fixture
+          docker compose -f docker/docker-compose.yml up -d --wait fixture
+
+      - name: Run interleaved sensitivity study
+        run: |
+          ./scripts/sensitivity-run.sh \
+            --runs "${{ inputs.runs }}" \
+            --conditions "c1-rate-latency,c4-loss-1" \
+            --variants "base,payload,task,click" \
+            --passes 3 \
+            --warmup 1 \
+            --network "docker_vitaltest" \
+            --out "out/sensitivity"
+
+      - name: Stop fixture container
+        if: always()
+        run: docker compose -f docker/docker-compose.yml down
+
+      - name: Analyze sensitivity results and write summary
+        if: always()
+        run: |
+          if [ -d out/sensitivity ]; then
+            packages/runner/node_modules/.bin/tsx scripts/sensitivity-analyze.ts --dir out/sensitivity | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No out/sensitivity directory found." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload out/sensitivity artifact (including invalid HARs)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (2026-10-07)
+        with:
+          name: sensitivity-study-out
+          path: out/sensitivity/
+          if-no-files-found: warn
+          retention-days: 14
