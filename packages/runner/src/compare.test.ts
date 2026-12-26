@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CompareCliOptionsSchema } from "./cliOptions.js";
+import { CLICK_METRIC_RULE, METRIC_RULES } from "./compareConfig.js";
 import {
   buildAbbaSchedule,
   buildCompareMetricRow,
@@ -11,6 +12,7 @@ import {
 } from "./compareCore.js";
 import { CompareResultSchema, type CompareResult } from "./compare.schema.js";
 import {
+  computeMinimumDetectable,
   formatAaSummaryMarkdown,
   formatAbSummaryMarkdown,
   summarizeAa,
@@ -53,13 +55,67 @@ describe("buildAbbaSchedule", () => {
   });
 });
 
-describe("evaluateMetricVerdict (hand-computed edge cases)", () => {
+describe("evaluateMetricVerdict (per-metric rules & hand-computed edge cases)", () => {
+  it("flags payload-like +19% transferred KB under 5% / 5 KB rule", () => {
+    expect(
+      evaluateMetricVerdict({
+        metric: "totalTransferredKb",
+        lossRegime: "loss-free",
+        baseMedian: 1033.3,
+        headMedian: 1229.6,
+        baseInsufficient: false,
+        headInsufficient: false,
+        allCpuThrottleVerified: true,
+      })
+    ).toMatchObject({ verdict: "REGRESSION", regimePolicy: "verdict", confirmRequired: false });
+  });
+
+  it("flags +14% LCP in loss-free, marks confirmRequired in low loss, and does not flag in resilience", () => {
+    expect(
+      evaluateMetricVerdict({
+        metric: "lcpMs",
+        lossRegime: "loss-free",
+        baseMedian: 2956,
+        headMedian: 3370,
+        baseInsufficient: false,
+        headInsufficient: false,
+        allCpuThrottleVerified: true,
+      })
+    ).toMatchObject({ verdict: "REGRESSION", regimePolicy: "verdict", confirmRequired: false });
+
+    expect(
+      evaluateMetricVerdict({
+        metric: "lcpMs",
+        lossRegime: "low",
+        baseMedian: 2956,
+        headMedian: 3370,
+        baseInsufficient: false,
+        headInsufficient: false,
+        allCpuThrottleVerified: true,
+      })
+    ).toMatchObject({
+      verdict: "REGRESSION",
+      regimePolicy: "confirmRequired",
+      confirmRequired: true,
+    });
+
+    expect(
+      evaluateMetricVerdict({
+        metric: "lcpMs",
+        lossRegime: "resilience",
+        baseMedian: 2956,
+        headMedian: 3370,
+        baseInsufficient: false,
+        headInsufficient: false,
+        allCpuThrottleVerified: true,
+      })
+    ).toMatchObject({ verdict: "NO_VERDICT", regimePolicy: "noVerdict", confirmRequired: false });
+  });
+
   it("handles zero baseline strictly against floor", () => {
     expect(
       evaluateMetricVerdict({
         metric: "tbtMs",
-        tier: "cpu-gated",
-        floor: 50,
         lossRegime: "loss-free",
         baseMedian: 0,
         headMedian: 0,
@@ -73,8 +129,6 @@ describe("evaluateMetricVerdict (hand-computed edge cases)", () => {
     expect(
       evaluateMetricVerdict({
         metric: "tbtMs",
-        tier: "cpu-gated",
-        floor: 50,
         lossRegime: "loss-free",
         baseMedian: 0,
         headMedian: 50,
@@ -88,8 +142,6 @@ describe("evaluateMetricVerdict (hand-computed edge cases)", () => {
     expect(
       evaluateMetricVerdict({
         metric: "tbtMs",
-        tier: "cpu-gated",
-        floor: 50,
         lossRegime: "loss-free",
         baseMedian: 0,
         headMedian: 60,
@@ -104,8 +156,6 @@ describe("evaluateMetricVerdict (hand-computed edge cases)", () => {
     expect(
       evaluateMetricVerdict({
         metric: "lcpMs",
-        tier: "verdict",
-        floor: 50,
         lossRegime: "loss-free",
         baseMedian: 2500,
         headMedian: 2500,
@@ -117,78 +167,81 @@ describe("evaluateMetricVerdict (hand-computed edge cases)", () => {
   });
 
   it("detects REGRESSION and IMPROVEMENT symmetrically when both rules pass", () => {
-    // 1000 -> 1250: diff = +250 (>50), rel = +25% (>20%) => REGRESSION
+    // lcpMs: 10% / 50 ms -> 1000 -> 1150 (+15%, +150ms) => REGRESSION
     expect(
       evaluateMetricVerdict({
         metric: "lcpMs",
-        tier: "verdict",
-        floor: 50,
         lossRegime: "loss-free",
         baseMedian: 1000,
-        headMedian: 1250,
+        headMedian: 1150,
         baseInsufficient: false,
         headInsufficient: false,
         allCpuThrottleVerified: true,
       })
-    ).toMatchObject({ verdict: "REGRESSION", deltaAbs: 250, deltaPct: 25 });
+    ).toMatchObject({ verdict: "REGRESSION", deltaAbs: 150, deltaPct: 15 });
 
-    // 1000 -> 750: diff = -250 (<-50), rel = -25% (<-20%) => IMPROVEMENT
+    // 1000 -> 850 (-15%, -150ms) => IMPROVEMENT
     expect(
       evaluateMetricVerdict({
         metric: "lcpMs",
-        tier: "verdict",
-        floor: 50,
         lossRegime: "loss-free",
         baseMedian: 1000,
-        headMedian: 750,
+        headMedian: 850,
         baseInsufficient: false,
         headInsufficient: false,
         allCpuThrottleVerified: true,
       })
-    ).toMatchObject({ verdict: "IMPROVEMENT", deltaAbs: -250, deltaPct: -25 });
+    ).toMatchObject({ verdict: "IMPROVEMENT", deltaAbs: -150, deltaPct: -15 });
   });
 
   it("returns UNCHANGED on floor vs relative conflict", () => {
-    // Relative > 20% (+50%) but abs diff 10 <= click floor 15
+    // clickToPaintMs.*: 20% / 10 ms -> 20 -> 28 (+40%, +8 <= 10 floor)
     expect(
       evaluateMetricVerdict({
         metric: "clickToPaintMs.add-to-cart",
-        tier: "verdict",
-        floor: 15,
         lossRegime: "loss-free",
         baseMedian: 20,
-        headMedian: 30,
+        headMedian: 28,
         baseInsufficient: false,
         headInsufficient: false,
         allCpuThrottleVerified: true,
       }).verdict
     ).toBe("UNCHANGED");
 
-    // Abs diff 100 > time floor 50, but relative = 10% <= 20%
+    // lcpMs: 10% / 50 ms -> 1000 -> 1080 (+80 > 50 floor, +8% <= 10%)
     expect(
       evaluateMetricVerdict({
         metric: "lcpMs",
-        tier: "verdict",
-        floor: 50,
         lossRegime: "loss-free",
         baseMedian: 1000,
-        headMedian: 1100,
+        headMedian: 1080,
         baseInsufficient: false,
         headInsufficient: false,
         allCpuThrottleVerified: true,
       }).verdict
     ).toBe("UNCHANGED");
+
+    // clickToPaintMs.add-to-cart: 20 -> 32 (+60% > 20%, +12 > 10 floor) => REGRESSION
+    expect(
+      evaluateMetricVerdict({
+        metric: "clickToPaintMs.add-to-cart",
+        lossRegime: "loss-free",
+        baseMedian: 20,
+        headMedian: 32,
+        baseInsufficient: false,
+        headInsufficient: false,
+        allCpuThrottleVerified: true,
+      }).verdict
+    ).toBe("REGRESSION");
   });
 
   it("suppresses tbtMs verdict when CPU throttle is not verified on all passes", () => {
     expect(
       evaluateMetricVerdict({
         metric: "tbtMs",
-        tier: "cpu-gated",
-        floor: 50,
         lossRegime: "loss-free",
         baseMedian: 500,
-        headMedian: 900,
+        headMedian: 600,
         baseInsufficient: false,
         headInsufficient: false,
         allCpuThrottleVerified: false,
@@ -196,12 +249,10 @@ describe("evaluateMetricVerdict (hand-computed edge cases)", () => {
     ).toBe("NO_VERDICT");
   });
 
-  it("marks jsHeapPeakMb informational, resilience NO_VERDICT, and insufficient side INCONCLUSIVE", () => {
+  it("marks jsHeapPeakMb informational and insufficient side INCONCLUSIVE", () => {
     expect(
       evaluateMetricVerdict({
         metric: "jsHeapPeakMb",
-        tier: "informational",
-        floor: 0.5,
         lossRegime: "loss-free",
         baseMedian: 10,
         headMedian: 30,
@@ -214,22 +265,6 @@ describe("evaluateMetricVerdict (hand-computed edge cases)", () => {
     expect(
       evaluateMetricVerdict({
         metric: "lcpMs",
-        tier: "verdict",
-        floor: 50,
-        lossRegime: "resilience",
-        baseMedian: 2000,
-        headMedian: 5000,
-        baseInsufficient: false,
-        headInsufficient: false,
-        allCpuThrottleVerified: true,
-      }).verdict
-    ).toBe("NO_VERDICT");
-
-    expect(
-      evaluateMetricVerdict({
-        metric: "lcpMs",
-        tier: "verdict",
-        floor: 50,
         lossRegime: "loss-free",
         baseMedian: 2000,
         headMedian: 5000,
@@ -256,27 +291,28 @@ describe("confirm-on-flag and row builder", () => {
   });
 
   it("buildCompareMetricRow keeps first-round and flips final verdict when extra pairs dilute delta", () => {
-    // Round 1 medians: base=1000, head=1300 (+30%, +300ms) => REGRESSION
-    // Combined medians: base=[1000,1000,1000,1050,1050,1050]=>1025,
-    //                   head=[1300,1300,1300,1020,1020,1020]=>1160 (+13.17%) => UNCONFIRMED (noise)
+    // lcpMs rule is 10% / 50 ms.
+    // Round 1: base=1000, head=1150 (+15%, +150ms) => REGRESSION
+    // Combined: base=1025, head=1090 (+6.34%, +65ms) => UNCONFIRMED (noise)
     const row = buildCompareMetricRow({
       metric: "lcpMs",
       baseValues: [1000, 1000, 1000],
-      headValues: [1300, 1300, 1300],
-      lossRegime: "loss-free",
+      headValues: [1150, 1150, 1150],
+      lossRegime: "low",
       baseInsufficient: false,
       headInsufficient: false,
       allCpuThrottleVerified: true,
       combinedBaseValues: [1000, 1000, 1000, 1050, 1050, 1050],
-      combinedHeadValues: [1300, 1300, 1300, 1020, 1020, 1020],
+      combinedHeadValues: [1150, 1150, 1150, 1030, 1030, 1030],
       combinedAllCpuThrottleVerified: true,
       combinedBaseInsufficient: false,
       combinedHeadInsufficient: false,
     });
     expect(row.firstRoundVerdict).toBe("REGRESSION");
     expect(row.finalVerdict).toBe("UNCONFIRMED (noise)");
+    expect(row.confirmRequired).toBe(true);
     expect(row.baseMedian).toBe(1025);
-    expect(row.headMedian).toBe(1160);
+    expect(row.headMedian).toBe(1090);
     expect(row.reason).toContain("+3 confirmation pairs");
   });
 
@@ -284,13 +320,13 @@ describe("confirm-on-flag and row builder", () => {
     const row = buildCompareMetricRow({
       metric: "totalTransferredKb",
       baseValues: [1000, 1000, 1000],
-      headValues: [1250, 1250, 1250],
+      headValues: [1100, 1100, 1100],
       lossRegime: "low",
       baseInsufficient: false,
       headInsufficient: false,
       allCpuThrottleVerified: true,
       combinedBaseValues: [1000, 1000, 1000, 1000, 1000, 1000],
-      combinedHeadValues: [1250, 1250, 1250, 1240, 1260, 1250],
+      combinedHeadValues: [1100, 1100, 1100, 1090, 1110, 1100],
       combinedAllCpuThrottleVerified: true,
       combinedBaseInsufficient: false,
       combinedHeadInsufficient: false,
@@ -399,17 +435,14 @@ describe("CompareCliOptionsSchema, CompareResultSchema, and markdown", () => {
     const sample: CompareResult = {
       schemaVersion: 1,
       timestamp: "2026-12-26T00:00:00.000Z",
-      lossRegime: "loss-free",
+      lossRegime: "low",
       confirmOnFlagTriggered: true,
       confirmExtraPairsRun: 3,
       overallVerdict: "REGRESSION",
       inconclusiveReason: null,
       ruleParameters: {
-        relativeThreshold: 0.2,
-        timeFloorMs: 50,
-        clickFloorMs: 15,
-        transferFloorKb: 5,
-        heapFloorMb: 0.5,
+        metrics: METRIC_RULES,
+        clickDefault: CLICK_METRIC_RULE,
         confirmExtraPairs: 3,
         maxConfirmExtraPairs: 3,
         lowLossMaxPct: 1,
@@ -437,12 +470,12 @@ describe("CompareCliOptionsSchema, CompareResultSchema, and markdown", () => {
       },
       environment: {
         preset: {
-          name: "c1-rate-latency",
+          name: "c4-loss-1",
           schemaVersion: 1,
           verified: false,
           source: "test",
           origin: "custom",
-          path: "fixtures/presets/flake/c1-rate-latency.json",
+          path: "fixtures/presets/flake/c4-loss-1.json",
         },
         shapingMethod: "netem",
         shapingFallbackReason: null,
@@ -465,8 +498,8 @@ describe("CompareCliOptionsSchema, CompareResultSchema, and markdown", () => {
         buildCompareMetricRow({
           metric: "lcpMs",
           baseValues: [2000, 2000, 2000],
-          headValues: [2600, 2600, 2600],
-          lossRegime: "loss-free",
+          headValues: [2300, 2300, 2300],
+          lossRegime: "low",
           baseInsufficient: false,
           headInsufficient: false,
           allCpuThrottleVerified: true,
@@ -480,14 +513,15 @@ describe("CompareCliOptionsSchema, CompareResultSchema, and markdown", () => {
     const md = formatCompareMarkdown(parsed);
     expect(md).toContain("`REGRESSION`");
     expect(md).toContain("`lcpMs`");
-    expect(md).toContain("+600.0 ms");
-    expect(md).toContain("+30.0%");
+    expect(md).toContain(">10% & >50 ms (confirmReq)");
+    expect(md).toContain("+300.0 ms");
+    expect(md).toContain("+15.0%");
     expect(md).toContain("sample warning");
   });
 });
 
 describe("compareSummary (A/A and A/B aggregation)", () => {
-  it("computes A/A false-positive and unconfirmed rates across repeats", () => {
+  it("computes A/A per-metric FP rates and tbtMs median head/base effective CPU slowdown ratio", () => {
     const entries: AaEntry[] = [
       {
         condition: "c1-rate-latency",
@@ -501,6 +535,23 @@ describe("compareSummary (A/A and A/B aggregation)", () => {
               metric: "lcpMs",
               firstRoundVerdict: "UNCHANGED",
               finalVerdict: "UNCHANGED",
+            },
+            {
+              metric: "tbtMs",
+              firstRoundVerdict: "UNCHANGED",
+              finalVerdict: "UNCHANGED",
+            },
+          ],
+          passes: [
+            {
+              side: "base",
+              valid: true,
+              cpuThrottle: { preEffectiveSlowdown: 4.0, postEffectiveSlowdown: 4.0 },
+            },
+            {
+              side: "head",
+              valid: true,
+              cpuThrottle: { preEffectiveSlowdown: 4.4, postEffectiveSlowdown: 4.4 },
             },
           ],
         },
@@ -518,6 +569,23 @@ describe("compareSummary (A/A and A/B aggregation)", () => {
               firstRoundVerdict: "REGRESSION",
               finalVerdict: "UNCONFIRMED (noise)",
             },
+            {
+              metric: "tbtMs",
+              firstRoundVerdict: "UNCHANGED",
+              finalVerdict: "UNCHANGED",
+            },
+          ],
+          passes: [
+            {
+              side: "base",
+              valid: true,
+              cpuThrottle: { preEffectiveSlowdown: 4.0, postEffectiveSlowdown: 4.0 },
+            },
+            {
+              side: "head",
+              valid: true,
+              cpuThrottle: { preEffectiveSlowdown: 4.0, postEffectiveSlowdown: 4.0 },
+            },
           ],
         },
       },
@@ -533,6 +601,23 @@ describe("compareSummary (A/A and A/B aggregation)", () => {
               metric: "lcpMs",
               firstRoundVerdict: "REGRESSION",
               finalVerdict: "REGRESSION",
+            },
+            {
+              metric: "tbtMs",
+              firstRoundVerdict: "UNCHANGED",
+              finalVerdict: "UNCHANGED",
+            },
+          ],
+          passes: [
+            {
+              side: "base",
+              valid: true,
+              cpuThrottle: { preEffectiveSlowdown: 4.0, postEffectiveSlowdown: 4.0 },
+            },
+            {
+              side: "head",
+              valid: true,
+              cpuThrottle: { preEffectiveSlowdown: 3.6, postEffectiveSlowdown: 3.6 },
             },
           ],
         },
@@ -568,14 +653,72 @@ describe("compareSummary (A/A and A/B aggregation)", () => {
       anyUnconfirmedCount: 1,
       anyUnconfirmedRate: 0.3333,
       confirmTriggeredCount: 2,
+      tbtMedianCpuSlowdownRatio: 1,
+    });
+    expect(summary!.perMetric["lcpMs"]).toMatchObject({
+      falsePositiveCount: 1,
+      falsePositiveRate: 0.3333,
+    });
+    expect(summary!.perMetric["tbtMs"]).toMatchObject({
+      falsePositiveCount: 0,
+      falsePositiveRate: 0,
+      medianEffectiveSlowdownRatio: 1,
     });
     const md = formatAaSummaryMarkdown([summary!]);
     expect(md).toContain("1/3 (33.3%)");
-    expect(md).toContain("2/3 (66.7%)");
+    expect(md).toContain("1.000x");
   });
 
-  it("computes A/B detection rate on intended metric per variant", () => {
+  it("computes A/B detection rate, median deltas, and minimum-detectable table", () => {
     const entries: AbEntry[] = [
+      {
+        condition: "c1-rate-latency",
+        variant: "payload-50k",
+        repeat: "rep-01",
+        result: {
+          overallVerdict: "UNCHANGED",
+          lossRegime: "loss-free",
+          confirmOnFlagTriggered: false,
+          metrics: [
+            {
+              metric: "lcpMs",
+              unit: "ms",
+              deltaAbs: 100,
+              deltaPct: 3.4,
+              firstRoundVerdict: "UNCHANGED",
+              finalVerdict: "UNCHANGED",
+            },
+          ],
+        },
+      },
+      {
+        condition: "c1-rate-latency",
+        variant: "payload-100k",
+        repeat: "rep-01",
+        result: {
+          overallVerdict: "REGRESSION",
+          lossRegime: "loss-free",
+          confirmOnFlagTriggered: true,
+          metrics: [
+            {
+              metric: "lcpMs",
+              unit: "ms",
+              deltaAbs: 210,
+              deltaPct: 7.2,
+              firstRoundVerdict: "REGRESSION",
+              finalVerdict: "REGRESSION",
+            },
+            {
+              metric: "totalTransferredKb",
+              unit: "KB",
+              deltaAbs: 100.2,
+              deltaPct: 9.7,
+              firstRoundVerdict: "REGRESSION",
+              finalVerdict: "REGRESSION",
+            },
+          ],
+        },
+      },
       {
         condition: "c1-rate-latency",
         variant: "payload",
@@ -587,50 +730,34 @@ describe("compareSummary (A/A and A/B aggregation)", () => {
           metrics: [
             {
               metric: "lcpMs",
+              unit: "ms",
+              deltaAbs: 420,
+              deltaPct: 14.4,
               firstRoundVerdict: "REGRESSION",
               finalVerdict: "REGRESSION",
-            },
-            {
-              metric: "totalTransferredKb",
-              firstRoundVerdict: "REGRESSION",
-              finalVerdict: "REGRESSION",
-            },
-          ],
-        },
-      },
-      {
-        condition: "c1-rate-latency",
-        variant: "payload",
-        repeat: "rep-02",
-        result: {
-          overallVerdict: "UNCONFIRMED (noise)",
-          lossRegime: "loss-free",
-          confirmOnFlagTriggered: true,
-          metrics: [
-            {
-              metric: "lcpMs",
-              firstRoundVerdict: "REGRESSION",
-              finalVerdict: "UNCONFIRMED (noise)",
             },
           ],
         },
       },
     ];
 
-    const [summary] = summarizeAb(entries);
-    expect(summary).toMatchObject({
-      condition: "c1-rate-latency",
-      variant: "payload",
-      intendedMetric: "lcpMs",
-      validComparisons: 2,
-      intendedRegressionCount: 1,
-      intendedDetectionRate: 0.5,
-      intendedUnconfirmedCount: 1,
-      intendedUnconfirmedRate: 0.5,
-      overallRegressionCount: 1,
-      overallDetectionRate: 0.5,
-    });
-    const md = formatAbSummaryMarkdown([summary!]);
-    expect(md).toContain("1/2 (50.0%)");
+    const summaries = summarizeAb(entries);
+    const minRows = computeMinimumDetectable(summaries);
+    expect(minRows).toEqual([
+      {
+        condition: "c1-rate-latency",
+        family: "payload",
+        intendedMetric: "lcpMs",
+        smallestVariant: "payload-100k",
+        detectionRate: 1,
+        checkedVariants: ["payload-50k", "payload-100k", "payload"],
+      },
+    ]);
+
+    const md = formatAbSummaryMarkdown(summaries);
+    expect(md).toContain("Minimum detectable regression");
+    expect(md).toContain("`payload-100k`");
+    expect(md).toContain("+210.0 ms");
+    expect(md).toContain("+7.2%");
   });
 });

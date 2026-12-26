@@ -1,9 +1,9 @@
 import {
   COMPARE_CONFIRM_EXTRA_PAIRS,
   COMPARE_LOW_LOSS_MAX_PCT,
-  COMPARE_RELATIVE_THRESHOLD,
-  getMetricTierConfig,
+  getMetricRuleConfig,
   type MetricTier,
+  type RegimePolicy,
 } from "./compareConfig.js";
 import type {
   CompareMetricResult,
@@ -56,36 +56,48 @@ export function computeMedian(values: readonly number[]): number | null {
 
 export interface EvaluateMetricVerdictInput {
   metric: string;
-  tier: MetricTier;
-  floor: number;
-  relativeThreshold?: number;
   lossRegime: LossRegime;
   baseMedian: number | null;
   headMedian: number | null;
   baseInsufficient: boolean;
   headInsufficient: boolean;
   allCpuThrottleVerified: boolean;
+  tier?: MetricTier;
+  floor?: number;
+  relativeThreshold?: number;
+  regimePolicy?: RegimePolicy;
 }
 
 /**
  * Pure per-metric verdict rule (higher is worse for all v1 VitalTest metrics).
- * - Informational metrics always return INFORMATIONAL.
- * - Resilience-only loss regime (> 1% packet loss) always returns NO_VERDICT.
+ * Reads defaults from `getMetricRuleConfig(input.metric)` when overrides are omitted.
+ * - "informational" policy always returns INFORMATIONAL.
+ * - "noVerdict" policy (e.g. resilience >1% loss) always returns NO_VERDICT.
  * - Missing medians or insufficient valid passes on either side return INCONCLUSIVE.
  * - cpu-gated metrics (tbtMs) return NO_VERDICT unless CPU throttle was verified
  *   on EVERY counted pass.
  * - Zero baseline: 0 -> 0 is UNCHANGED; 0 -> >floor is REGRESSION (relative delta = +inf);
  *   0 -> <=floor is UNCHANGED.
- * - Otherwise REGRESSION if (head - base) > floor AND (head - base) / base > relativeThreshold;
+ * - Otherwise REGRESSION if (head - base) > floor AND (head - base) / base > relThreshold;
  *   IMPROVEMENT symmetrically; else UNCHANGED.
+ * - "confirmRequired" policy stays verdict-capable on round 1 so confirm-on-flag executes
+ *   and sets `confirmRequired: true`.
  */
 export function evaluateMetricVerdict(input: EvaluateMetricVerdictInput): {
   verdict: MetricVerdict;
+  regimePolicy: RegimePolicy;
+  confirmRequired: boolean;
   deltaAbs: number | null;
   deltaPct: number | null;
   reason: string | null;
 } {
-  const relThreshold = input.relativeThreshold ?? COMPARE_RELATIVE_THRESHOLD;
+  const rule = getMetricRuleConfig(input.metric);
+  const tier = input.tier ?? rule.tier;
+  const floor = input.floor ?? rule.absFloor;
+  const relThreshold = input.relativeThreshold ?? rule.relThreshold;
+  const regimePolicy = input.regimePolicy ?? rule.regimes[input.lossRegime];
+  const confirmRequired = regimePolicy === "confirmRequired";
+
   const deltaAbs =
     input.baseMedian !== null && input.headMedian !== null
       ? Number((input.headMedian - input.baseMedian).toFixed(4))
@@ -101,27 +113,33 @@ export function evaluateMetricVerdict(input: EvaluateMetricVerdictInput): {
         )
       : null;
 
-  if (input.tier === "informational") {
+  if (tier === "informational" || regimePolicy === "informational") {
     return {
       verdict: "INFORMATIONAL",
+      regimePolicy,
+      confirmRequired: false,
       deltaAbs,
       deltaPct,
       reason: "Informational metric only (never emits a verdict).",
     };
   }
 
-  if (input.lossRegime === "resilience") {
+  if (regimePolicy === "noVerdict") {
     return {
       verdict: "NO_VERDICT",
+      regimePolicy,
+      confirmRequired: false,
       deltaAbs,
       deltaPct,
-      reason: "Resilience-only loss regime (packetLossPct > 1%): range shown, no verdict.",
+      reason: `No verdict in "${input.lossRegime}" loss regime: range shown only.`,
     };
   }
 
   if (input.baseInsufficient || input.headInsufficient) {
     return {
       verdict: "INCONCLUSIVE",
+      regimePolicy,
+      confirmRequired,
       deltaAbs,
       deltaPct,
       reason: "One or both sides had too few valid passes.",
@@ -131,61 +149,80 @@ export function evaluateMetricVerdict(input: EvaluateMetricVerdictInput): {
   if (input.baseMedian === null || input.headMedian === null) {
     return {
       verdict: "INCONCLUSIVE",
+      regimePolicy,
+      confirmRequired,
       deltaAbs: null,
       deltaPct: null,
       reason: "Missing median on base or head side.",
     };
   }
 
-  if (input.tier === "cpu-gated" && !input.allCpuThrottleVerified) {
+  if (tier === "cpu-gated" && !input.allCpuThrottleVerified) {
     return {
       verdict: "NO_VERDICT",
+      regimePolicy,
+      confirmRequired,
       deltaAbs,
       deltaPct,
-      reason: "CPU throttle was not verified on every counted pass; tbtMs verdict suppressed.",
+      reason:
+        "CPU throttle was not verified on every counted pass; tbtMs verdict suppressed.",
     };
   }
 
   const diff = input.headMedian - input.baseMedian;
+  const confirmNote = confirmRequired
+    ? " Requires confirm-on-flag in low-loss regime."
+    : "";
+
   if (input.baseMedian === 0) {
-    if (diff > input.floor) {
+    if (diff > floor) {
       return {
         verdict: "REGRESSION",
+        regimePolicy,
+        confirmRequired,
         deltaAbs,
         deltaPct: null,
-        reason: `Zero baseline increased by ${diff.toFixed(1)} (> floor ${input.floor}).`,
+        reason: `Zero baseline increased by ${diff.toFixed(1)} (> floor ${floor}).${confirmNote}`,
       };
     }
     return {
       verdict: "UNCHANGED",
+      regimePolicy,
+      confirmRequired,
       deltaAbs,
       deltaPct: input.headMedian === 0 ? 0 : null,
       reason:
         input.headMedian === 0
           ? null
-          : `Zero baseline increased by ${diff.toFixed(1)} (<= floor ${input.floor}).`,
+          : `Zero baseline increased by ${diff.toFixed(1)} (<= floor ${floor}).`,
     };
   }
 
   const relDiff = diff / Math.abs(input.baseMedian);
-  if (diff > input.floor && relDiff > relThreshold) {
+  if (diff > floor && relDiff > relThreshold) {
     return {
       verdict: "REGRESSION",
+      regimePolicy,
+      confirmRequired,
       deltaAbs,
       deltaPct,
-      reason: null,
+      reason: confirmRequired ? confirmNote.trim() : null,
     };
   }
-  if (diff < -input.floor && -relDiff > relThreshold) {
+  if (diff < -floor && -relDiff > relThreshold) {
     return {
       verdict: "IMPROVEMENT",
+      regimePolicy,
+      confirmRequired,
       deltaAbs,
       deltaPct,
-      reason: null,
+      reason: confirmRequired ? confirmNote.trim() : null,
     };
   }
   return {
     verdict: "UNCHANGED",
+    regimePolicy,
+    confirmRequired,
     deltaAbs,
     deltaPct,
     reason: null,
@@ -260,22 +297,27 @@ export function buildCompareMetricRow(params: {
   headInsufficient: boolean;
   allCpuThrottleVerified: boolean;
   relativeThreshold?: number;
+  floor?: number;
+  regimePolicy?: RegimePolicy;
   combinedBaseValues?: readonly (number | null)[];
   combinedHeadValues?: readonly (number | null)[];
   combinedAllCpuThrottleVerified?: boolean;
   combinedBaseInsufficient?: boolean;
   combinedHeadInsufficient?: boolean;
 }): CompareMetricResult {
-  const cfg = getMetricTierConfig(params.metric);
-  const relThreshold = params.relativeThreshold ?? COMPARE_RELATIVE_THRESHOLD;
+  const rule = getMetricRuleConfig(params.metric);
+  const floor = params.floor ?? rule.absFloor;
+  const relThreshold = params.relativeThreshold ?? rule.relThreshold;
+  const regimePolicy = params.regimePolicy ?? rule.regimes[params.lossRegime];
 
   const firstBaseSpread = summarizeSpread(params.baseValues);
   const firstHeadSpread = summarizeSpread(params.headValues);
   const firstEval = evaluateMetricVerdict({
     metric: params.metric,
-    tier: cfg.tier,
-    floor: cfg.floor,
+    tier: rule.tier,
+    floor,
     relativeThreshold: relThreshold,
+    regimePolicy,
     lossRegime: params.lossRegime,
     baseMedian: firstBaseSpread.median,
     headMedian: firstHeadSpread.median,
@@ -290,9 +332,11 @@ export function buildCompareMetricRow(params: {
   ) {
     return {
       metric: params.metric,
-      unit: cfg.unit,
-      tier: cfg.tier,
-      floor: cfg.floor,
+      unit: rule.unit,
+      tier: rule.tier,
+      regimePolicy: firstEval.regimePolicy,
+      confirmRequired: firstEval.confirmRequired,
+      floor,
       relativeThreshold: relThreshold,
       baseMedian: firstBaseSpread.median,
       headMedian: firstHeadSpread.median,
@@ -310,9 +354,10 @@ export function buildCompareMetricRow(params: {
   const combHeadSpread = summarizeSpread(params.combinedHeadValues);
   const combEval = evaluateMetricVerdict({
     metric: params.metric,
-    tier: cfg.tier,
-    floor: cfg.floor,
+    tier: rule.tier,
+    floor,
     relativeThreshold: relThreshold,
+    regimePolicy,
     lossRegime: params.lossRegime,
     baseMedian: combBaseSpread.median,
     headMedian: combHeadSpread.median,
@@ -330,9 +375,11 @@ export function buildCompareMetricRow(params: {
 
   return {
     metric: params.metric,
-    unit: cfg.unit,
-    tier: cfg.tier,
-    floor: cfg.floor,
+    unit: rule.unit,
+    tier: rule.tier,
+    regimePolicy: combEval.regimePolicy,
+    confirmRequired: combEval.confirmRequired,
+    floor,
     relativeThreshold: relThreshold,
     baseMedian: combBaseSpread.median,
     headMedian: combHeadSpread.median,
@@ -360,9 +407,7 @@ export function formatCompareMarkdown(result: CompareResult): string {
   const lines: string[] = [];
   lines.push(`# VitalTest Compare Report`);
   lines.push("");
-  lines.push(
-    `- **Overall verdict:** \`${result.overallVerdict}\``
-  );
+  lines.push(`- **Overall verdict:** \`${result.overallVerdict}\``);
   lines.push(
     `- **Preset:** \`${result.environment.preset.name}\` | **Shaping:** \`${result.environment.shapingMethod}\` | **Loss regime:** \`${result.lossRegime}\``
   );
@@ -376,7 +421,7 @@ export function formatCompareMarkdown(result: CompareResult): string {
     `- **Confirm-on-flag:** triggered=\`${result.confirmOnFlagTriggered}\`, extra pairs run=\`${result.confirmExtraPairsRun}\``
   );
   lines.push(
-    `- **Rule:** initial guess \`>${Math.round(result.ruleParameters.relativeThreshold * 100)}%\` AND abs \`> floor\` (time \`${result.ruleParameters.timeFloorMs} ms\`, click \`${result.ruleParameters.clickFloorMs} ms\`, transfer \`${result.ruleParameters.transferFloorKb} KB\`, heap \`${result.ruleParameters.heapFloorMb} MB\` informational)`
+    `- **Rules:** per-metric initial thresholds from EPYC 7763 sensitivity study (NOT yet validated); see Rule column.`
   );
   if (result.inconclusiveReason) {
     lines.push("");
@@ -384,7 +429,7 @@ export function formatCompareMarkdown(result: CompareResult): string {
   }
   lines.push("");
   lines.push(
-    "| Metric | Tier | Base median | Head median | Δ abs | Δ % | First round | Final verdict | Base min/med/max | Head min/med/max |"
+    "| Metric | Rule | Base median | Head median | Δ abs | Δ % | First round | Final verdict | Base min/med/max | Head min/med/max |"
   );
   lines.push("|---|---|---:|---:|---:|---:|---|---|---|---|");
   for (const m of result.metrics) {
@@ -396,8 +441,12 @@ export function formatCompareMarkdown(result: CompareResult): string {
       m.deltaPct === null
         ? "n/a"
         : `${m.deltaPct >= 0 ? "+" : ""}${m.deltaPct.toFixed(1)}%`;
+    const ruleLabel =
+      m.tier === "informational"
+        ? "informational"
+        : `>${Math.round(m.relativeThreshold * 100)}% & >${m.floor} ${m.unit}${m.confirmRequired ? " (confirmReq)" : ""}`;
     lines.push(
-      `| \`${m.metric}\` | ${m.tier} | ${fmtNum(m.baseMedian, ` ${m.unit}`)} | ${fmtNum(m.headMedian, ` ${m.unit}`)} | ${absStr} | ${pctStr} | ${escapeCell(m.firstRoundVerdict)} | **${escapeCell(m.finalVerdict)}** | ${fmtSpread(m.baseSpread, m.unit)} | ${fmtSpread(m.headSpread, m.unit)} |`
+      `| \`${m.metric}\` | ${escapeCell(ruleLabel)} | ${fmtNum(m.baseMedian, ` ${m.unit}`)} | ${fmtNum(m.headMedian, ` ${m.unit}`)} | ${absStr} | ${pctStr} | ${escapeCell(m.firstRoundVerdict)} | **${escapeCell(m.finalVerdict)}** | ${fmtSpread(m.baseSpread, m.unit)} | ${fmtSpread(m.headSpread, m.unit)} |`
     );
   }
   if (result.warnings.length > 0) {

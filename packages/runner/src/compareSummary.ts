@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { MetricVerdict, OverallVerdict } from "./compare.schema.js";
+import { computeMedian } from "./compareCore.js";
 import { escapeCell } from "./summarizeResults.js";
 
 /**
@@ -12,8 +13,19 @@ export interface CompareSummaryInput {
   confirmOnFlagTriggered: boolean;
   metrics: Array<{
     metric: string;
+    unit?: "ms" | "KB" | "MB";
+    deltaAbs?: number | null;
+    deltaPct?: number | null;
     firstRoundVerdict: MetricVerdict;
     finalVerdict: MetricVerdict;
+  }>;
+  passes?: Array<{
+    side: "base" | "head";
+    valid: boolean;
+    cpuThrottle: {
+      preEffectiveSlowdown: number | null;
+      postEffectiveSlowdown: number | null;
+    };
   }>;
 }
 
@@ -25,6 +37,13 @@ export interface MetricVerdictCounts {
   inconclusive: number;
   noVerdict: number;
   informational: number;
+}
+
+export interface AaMetricSummary extends MetricVerdictCounts {
+  metric: string;
+  falsePositiveCount: number;
+  falsePositiveRate: number | null;
+  medianEffectiveSlowdownRatio: number | null;
 }
 
 export interface AaConditionSummary {
@@ -40,13 +59,22 @@ export interface AaConditionSummary {
   anyUnconfirmedCount: number;
   anyUnconfirmedRate: number | null;
   confirmTriggeredCount: number;
-  perMetric: Record<string, MetricVerdictCounts>;
+  tbtMedianCpuSlowdownRatio: number | null;
+  perMetric: Record<string, AaMetricSummary>;
 }
 
 export interface AaEntry {
   condition: string;
   repeat: string;
   result: CompareSummaryInput | null;
+}
+
+export interface AbMetricSummary extends MetricVerdictCounts {
+  metric: string;
+  unit: string;
+  detectionRate: number | null;
+  medianDeltaAbs: number | null;
+  medianDeltaPct: number | null;
 }
 
 export interface AbConditionVariantSummary {
@@ -61,12 +89,24 @@ export interface AbConditionVariantSummary {
   intendedDetectionRate: number | null;
   intendedUnconfirmedCount: number;
   intendedUnconfirmedRate: number | null;
+  intendedMedianDeltaAbs: number | null;
+  intendedMedianDeltaPct: number | null;
+  intendedUnit: string;
   overallRegressionCount: number;
   overallDetectionRate: number | null;
   anyUnconfirmedCount: number;
   anyUnconfirmedRate: number | null;
   confirmTriggeredCount: number;
-  perMetric: Record<string, MetricVerdictCounts>;
+  perMetric: Record<string, AbMetricSummary>;
+}
+
+export interface MinimumDetectableRow {
+  condition: string;
+  family: "payload" | "task" | "click";
+  intendedMetric: string;
+  smallestVariant: string | null;
+  detectionRate: number | null;
+  checkedVariants: string[];
 }
 
 export interface AbEntry {
@@ -76,11 +116,37 @@ export interface AbEntry {
   result: CompareSummaryInput | null;
 }
 
-const INTENDED_METRIC_BY_VARIANT: Record<string, string> = {
+export const INTENDED_METRIC_BY_VARIANT: Record<string, string> = {
   payload: "lcpMs",
+  "payload-100k": "lcpMs",
+  "payload-50k": "lcpMs",
   task: "tbtMs",
+  "task-half": "tbtMs",
   click: "clickToPaintMs.add-to-cart",
+  "click-10": "clickToPaintMs.add-to-cart",
+  "click-5": "clickToPaintMs.add-to-cart",
 };
+
+/** Ordered smallest-to-largest per regression family for the minimum-detectable table. */
+export const REGRESSION_FAMILY_ORDER: Record<
+  "payload" | "task" | "click",
+  { intendedMetric: string; variants: readonly string[] }
+> = {
+  payload: {
+    intendedMetric: "lcpMs",
+    variants: ["payload-50k", "payload-100k", "payload"],
+  },
+  task: {
+    intendedMetric: "tbtMs",
+    variants: ["task-half", "task"],
+  },
+  click: {
+    intendedMetric: "clickToPaintMs.add-to-cart",
+    variants: ["click-5", "click-10", "click"],
+  },
+};
+
+export const MIN_DETECTABLE_THRESHOLD = 0.9;
 
 function emptyCounts(): MetricVerdictCounts {
   return {
@@ -134,6 +200,36 @@ function fmtRate(count: number, denom: number, r: number | null): string {
   return `${count}/${denom} (${(r * 100).toFixed(1)}%)`;
 }
 
+function fmtDelta(val: number | null, suffix: string): string {
+  if (val === null) return "n/a";
+  return `${val >= 0 ? "+" : ""}${val.toFixed(1)}${suffix}`;
+}
+
+/**
+ * Computes the head/base ratio of median effective CPU slowdown across valid passes
+ * in a single comparison: per pass `eff = (pre + post) / 2`, per side median,
+ * then `headMedian / baseMedian`.
+ */
+export function computeCpuSlowdownRatio(
+  result: CompareSummaryInput
+): number | null {
+  if (!result.passes || result.passes.length === 0) return null;
+  const sideEffs = (side: "base" | "head") =>
+    result.passes!
+      .filter((p) => p.side === side && p.valid)
+      .map((p) => {
+        const pre = p.cpuThrottle.preEffectiveSlowdown;
+        const post = p.cpuThrottle.postEffectiveSlowdown;
+        if (pre !== null && post !== null) return (pre + post) / 2;
+        return pre ?? post;
+      })
+      .filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
+  const baseMed = computeMedian(sideEffs("base"));
+  const headMed = computeMedian(sideEffs("head"));
+  if (baseMed === null || headMed === null || baseMed <= 0) return null;
+  return Number((headMed / baseMed).toFixed(4));
+}
+
 export function summarizeAa(entries: readonly AaEntry[]): AaConditionSummary[] {
   const byCondition = new Map<string, AaEntry[]>();
   for (const entry of entries) {
@@ -152,7 +248,8 @@ export function summarizeAa(entries: readonly AaEntry[]): AaConditionSummary[] {
     let anyVerdictCount = 0;
     let anyUnconfirmedCount = 0;
     let confirmTriggeredCount = 0;
-    const perMetric: Record<string, MetricVerdictCounts> = {};
+    const cpuSlowdownRatios: number[] = [];
+    const metricCounts: Record<string, MetricVerdictCounts> = {};
 
     for (const entry of group) {
       if (!entry.result) {
@@ -176,10 +273,32 @@ export function summarizeAa(entries: readonly AaEntry[]): AaConditionSummary[] {
       if (entry.result.metrics.some((m) => m.finalVerdict === "UNCONFIRMED (noise)")) {
         anyUnconfirmedCount += 1;
       }
+      const ratio = computeCpuSlowdownRatio(entry.result);
+      if (ratio !== null) {
+        cpuSlowdownRatios.push(ratio);
+      }
       for (const m of entry.result.metrics) {
-        const counts = (perMetric[m.metric] ??= emptyCounts());
+        const counts = (metricCounts[m.metric] ??= emptyCounts());
         addVerdictCount(counts, m.finalVerdict);
       }
+    }
+
+    const tbtMedianCpuSlowdownRatio =
+      cpuSlowdownRatios.length === 0
+        ? null
+        : Number(computeMedian(cpuSlowdownRatios)!.toFixed(4));
+
+    const perMetric: Record<string, AaMetricSummary> = {};
+    for (const [metric, counts] of Object.entries(metricCounts)) {
+      const falsePositiveCount = counts.regression + counts.improvement;
+      perMetric[metric] = {
+        metric,
+        ...counts,
+        falsePositiveCount,
+        falsePositiveRate: rate(falsePositiveCount, validComparisons),
+        medianEffectiveSlowdownRatio:
+          metric === "tbtMs" ? tbtMedianCpuSlowdownRatio : null,
+      };
     }
 
     summaries.push({
@@ -195,6 +314,7 @@ export function summarizeAa(entries: readonly AaEntry[]): AaConditionSummary[] {
       anyUnconfirmedCount,
       anyUnconfirmedRate: rate(anyUnconfirmedCount, validComparisons),
       confirmTriggeredCount,
+      tbtMedianCpuSlowdownRatio,
       perMetric,
     });
   }
@@ -224,7 +344,10 @@ export function summarizeAb(entries: readonly AbEntry[]): AbConditionVariantSumm
     let overallRegressionCount = 0;
     let anyUnconfirmedCount = 0;
     let confirmTriggeredCount = 0;
-    const perMetric: Record<string, MetricVerdictCounts> = {};
+    const metricCounts: Record<string, MetricVerdictCounts> = {};
+    const metricUnits: Record<string, string> = {};
+    const metricAbsDeltas: Record<string, number[]> = {};
+    const metricPctDeltas: Record<string, number[]> = {};
 
     for (const entry of group) {
       if (!entry.result) {
@@ -254,10 +377,38 @@ export function summarizeAb(entries: readonly AbEntry[]): AbConditionVariantSumm
         }
       }
       for (const m of entry.result.metrics) {
-        const counts = (perMetric[m.metric] ??= emptyCounts());
+        const counts = (metricCounts[m.metric] ??= emptyCounts());
         addVerdictCount(counts, m.finalVerdict);
+        if (m.unit) metricUnits[m.metric] = m.unit;
+        if (m.deltaAbs !== null && m.deltaAbs !== undefined && Number.isFinite(m.deltaAbs)) {
+          (metricAbsDeltas[m.metric] ??= []).push(m.deltaAbs);
+        }
+        if (m.deltaPct !== null && m.deltaPct !== undefined && Number.isFinite(m.deltaPct)) {
+          (metricPctDeltas[m.metric] ??= []).push(m.deltaPct);
+        }
       }
     }
+
+    const perMetric: Record<string, AbMetricSummary> = {};
+    for (const [metric, counts] of Object.entries(metricCounts)) {
+      const unit =
+        metricUnits[metric] ??
+        (metric === "totalTransferredKb"
+          ? "KB"
+          : metric === "jsHeapPeakMb"
+            ? "MB"
+            : "ms");
+      perMetric[metric] = {
+        metric,
+        unit,
+        ...counts,
+        detectionRate: rate(counts.regression, validComparisons),
+        medianDeltaAbs: computeMedian(metricAbsDeltas[metric] ?? []),
+        medianDeltaPct: computeMedian(metricPctDeltas[metric] ?? []),
+      };
+    }
+
+    const intendedSummary = intendedMetric ? perMetric[intendedMetric] : undefined;
 
     summaries.push({
       condition,
@@ -275,6 +426,9 @@ export function summarizeAb(entries: readonly AbEntry[]): AbConditionVariantSumm
       intendedUnconfirmedRate: intendedMetric
         ? rate(intendedUnconfirmedCount, validComparisons)
         : null,
+      intendedMedianDeltaAbs: intendedSummary?.medianDeltaAbs ?? null,
+      intendedMedianDeltaPct: intendedSummary?.medianDeltaPct ?? null,
+      intendedUnit: intendedSummary?.unit ?? "ms",
       overallRegressionCount,
       overallDetectionRate: rate(overallRegressionCount, validComparisons),
       anyUnconfirmedCount,
@@ -287,33 +441,73 @@ export function summarizeAb(entries: readonly AbEntry[]): AbConditionVariantSumm
   return summaries;
 }
 
+export function computeMinimumDetectable(
+  summaries: readonly AbConditionVariantSummary[],
+  threshold: number = MIN_DETECTABLE_THRESHOLD
+): MinimumDetectableRow[] {
+  const conditions = [...new Set(summaries.map((s) => s.condition))].sort();
+  const rows: MinimumDetectableRow[] = [];
+  for (const condition of conditions) {
+    for (const family of ["payload", "task", "click"] as const) {
+      const cfg = REGRESSION_FAMILY_ORDER[family];
+      const present = cfg.variants
+        .map((v) =>
+          summaries.find((s) => s.condition === condition && s.variant === v)
+        )
+        .filter((s): s is AbConditionVariantSummary => s !== undefined);
+      if (present.length === 0) continue;
+      const hit = present.find(
+        (s) =>
+          s.intendedDetectionRate !== null && s.intendedDetectionRate >= threshold
+      );
+      rows.push({
+        condition,
+        family,
+        intendedMetric: cfg.intendedMetric,
+        smallestVariant: hit?.variant ?? null,
+        detectionRate: hit?.intendedDetectionRate ?? null,
+        checkedVariants: present.map((s) => s.variant),
+      });
+    }
+  }
+  return rows;
+}
+
 export function formatAaSummaryMarkdown(summaries: readonly AaConditionSummary[]): string {
   const lines: string[] = [];
   lines.push("## A/A False-Positive Summary (`vitaltest compare`, same flow both sides)");
   lines.push("");
   lines.push(
-    "| Condition | Valid / Total | Missing | Inconclusive | 1st-round any verdict | Final any verdict (FP rate) | Any UNCONFIRMED (noise) | Confirm triggered |"
+    "| Condition | Valid / Total | Missing | Inconclusive | 1st-round any verdict | Final any verdict (FP rate) | Any UNCONFIRMED (noise) | Confirm triggered | `tbtMs` median head/base eff CPU ratio |"
   );
-  lines.push("|---|---:|---:|---:|---:|---:|---:|---:|");
+  lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
   for (const s of summaries) {
+    const ratioStr =
+      s.tbtMedianCpuSlowdownRatio === null
+        ? "n/a"
+        : `${s.tbtMedianCpuSlowdownRatio.toFixed(3)}x`;
     lines.push(
-      `| \`${escapeCell(s.condition)}\` | ${s.validComparisons}/${s.totalComparisons} | ${s.missingOrFailed} | ${s.inconclusive} | ${fmtRate(s.firstRoundAnyVerdictCount, s.validComparisons, s.firstRoundAnyVerdictRate)} | ${fmtRate(s.anyVerdictCount, s.validComparisons, s.anyVerdictRate)} | ${fmtRate(s.anyUnconfirmedCount, s.validComparisons, s.anyUnconfirmedRate)} | ${s.confirmTriggeredCount} |`
+      `| \`${escapeCell(s.condition)}\` | ${s.validComparisons}/${s.totalComparisons} | ${s.missingOrFailed} | ${s.inconclusive} | ${fmtRate(s.firstRoundAnyVerdictCount, s.validComparisons, s.firstRoundAnyVerdictRate)} | ${fmtRate(s.anyVerdictCount, s.validComparisons, s.anyVerdictRate)} | ${fmtRate(s.anyUnconfirmedCount, s.validComparisons, s.anyUnconfirmedRate)} | ${s.confirmTriggeredCount} | ${ratioStr} |`
     );
   }
   lines.push("");
   for (const s of summaries) {
     const metrics = Object.keys(s.perMetric).sort();
     if (metrics.length === 0) continue;
-    lines.push(`### Per-metric verdicts: \`${escapeCell(s.condition)}\``);
+    lines.push(`### Per-metric A/A false-positive rates: \`${escapeCell(s.condition)}\``);
     lines.push("");
     lines.push(
-      "| Metric | REGRESSION | IMPROVEMENT | UNCONFIRMED | UNCHANGED | NO_VERDICT | INFORMATIONAL |"
+      "| Metric | FP rate (REGR+IMPR) | REGRESSION | IMPROVEMENT | UNCONFIRMED | UNCHANGED | NO_VERDICT | INFORMATIONAL | Median head/base eff CPU ratio |"
     );
-    lines.push("|---|---:|---:|---:|---:|---:|---:|");
+    lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
     for (const metric of metrics) {
       const c = s.perMetric[metric]!;
+      const ratioStr =
+        c.medianEffectiveSlowdownRatio === null
+          ? "-"
+          : `${c.medianEffectiveSlowdownRatio.toFixed(3)}x`;
       lines.push(
-        `| \`${escapeCell(metric)}\` | ${c.regression} | ${c.improvement} | ${c.unconfirmed} | ${c.unchanged} | ${c.noVerdict} | ${c.informational} |`
+        `| \`${escapeCell(metric)}\` | ${fmtRate(c.falsePositiveCount, s.validComparisons, c.falsePositiveRate)} | ${c.regression} | ${c.improvement} | ${c.unconfirmed} | ${c.unchanged} | ${c.noVerdict} | ${c.informational} | ${ratioStr} |`
       );
     }
     lines.push("");
@@ -327,13 +521,30 @@ export function formatAbSummaryMarkdown(
   const lines: string[] = [];
   lines.push("## A/B Detection Summary (`vitaltest compare`, base vs `?regress=...`)");
   lines.push("");
+
+  const minRows = computeMinimumDetectable(summaries);
+  if (minRows.length > 0) {
+    lines.push("### Minimum detectable regression (smallest variant detected in ≥ 90% of valid repeats)");
+    lines.push("");
+    lines.push("| Condition | Family | Intended metric | Smallest variant (≥ 90%) | Detection rate | Variants checked |");
+    lines.push("|---|---|---|---|---:|---|");
+    for (const row of minRows) {
+      const detStr =
+        row.detectionRate === null ? "n/a" : `${(row.detectionRate * 100).toFixed(1)}%`;
+      lines.push(
+        `| \`${escapeCell(row.condition)}\` | \`${row.family}\` | \`${escapeCell(row.intendedMetric)}\` | ${row.smallestVariant ? `\`${escapeCell(row.smallestVariant)}\`` : "none (≥ 90%)"} | ${detStr} | ${row.checkedVariants.map((v) => `\`${v}\``).join(", ")} |`
+      );
+    }
+    lines.push("");
+  }
+
   lines.push(
-    "| Condition | Variant | Intended metric | Valid / Total | Missing | Inconclusive | Intended REGRESSION (detection) | Intended UNCONFIRMED | Overall REGRESSION | Any UNCONFIRMED |"
+    "| Condition | Variant | Intended metric | Valid / Total | Missing | Inconclusive | Intended REGRESSION (detection) | Median Δ abs | Median Δ % | Intended UNCONFIRMED | Overall REGRESSION |"
   );
-  lines.push("|---|---|---|---:|---:|---:|---:|---:|---:|---:|");
+  lines.push("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|");
   for (const s of summaries) {
     lines.push(
-      `| \`${escapeCell(s.condition)}\` | \`${escapeCell(s.variant)}\` | \`${escapeCell(s.intendedMetric ?? "n/a")}\` | ${s.validComparisons}/${s.totalComparisons} | ${s.missingOrFailed} | ${s.inconclusive} | ${fmtRate(s.intendedRegressionCount, s.validComparisons, s.intendedDetectionRate)} | ${fmtRate(s.intendedUnconfirmedCount, s.validComparisons, s.intendedUnconfirmedRate)} | ${fmtRate(s.overallRegressionCount, s.validComparisons, s.overallDetectionRate)} | ${fmtRate(s.anyUnconfirmedCount, s.validComparisons, s.anyUnconfirmedRate)} |`
+      `| \`${escapeCell(s.condition)}\` | \`${escapeCell(s.variant)}\` | \`${escapeCell(s.intendedMetric ?? "n/a")}\` | ${s.validComparisons}/${s.totalComparisons} | ${s.missingOrFailed} | ${s.inconclusive} | ${fmtRate(s.intendedRegressionCount, s.validComparisons, s.intendedDetectionRate)} | ${fmtDelta(s.intendedMedianDeltaAbs, ` ${s.intendedUnit}`)} | ${fmtDelta(s.intendedMedianDeltaPct, "%")} | ${fmtRate(s.intendedUnconfirmedCount, s.validComparisons, s.intendedUnconfirmedRate)} | ${fmtRate(s.overallRegressionCount, s.validComparisons, s.overallDetectionRate)} |`
     );
   }
   lines.push("");
@@ -341,17 +552,17 @@ export function formatAbSummaryMarkdown(
     const metrics = Object.keys(s.perMetric).sort();
     if (metrics.length === 0) continue;
     lines.push(
-      `### Per-metric verdicts: \`${escapeCell(s.condition)}\` / \`${escapeCell(s.variant)}\``
+      `### Per-metric verdicts & median deltas: \`${escapeCell(s.condition)}\` / \`${escapeCell(s.variant)}\``
     );
     lines.push("");
     lines.push(
-      "| Metric | REGRESSION | IMPROVEMENT | UNCONFIRMED | UNCHANGED | NO_VERDICT | INFORMATIONAL |"
+      "| Metric | Detection rate | Median Δ abs | Median Δ % | REGRESSION | IMPROVEMENT | UNCONFIRMED | UNCHANGED | NO_VERDICT | INFORMATIONAL |"
     );
-    lines.push("|---|---:|---:|---:|---:|---:|---:|");
+    lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     for (const metric of metrics) {
       const c = s.perMetric[metric]!;
       lines.push(
-        `| \`${escapeCell(metric)}\` | ${c.regression} | ${c.improvement} | ${c.unconfirmed} | ${c.unchanged} | ${c.noVerdict} | ${c.informational} |`
+        `| \`${escapeCell(metric)}\` | ${fmtRate(c.regression, s.validComparisons, c.detectionRate)} | ${fmtDelta(c.medianDeltaAbs, ` ${c.unit}`)} | ${fmtDelta(c.medianDeltaPct, "%")} | ${c.regression} | ${c.improvement} | ${c.unconfirmed} | ${c.unchanged} | ${c.noVerdict} | ${c.informational} |`
       );
     }
     lines.push("");

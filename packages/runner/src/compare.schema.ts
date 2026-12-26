@@ -4,6 +4,26 @@ import { EnvironmentSchema, PassResultSchema } from "./results.schema.js";
 export const LossRegimeSchema = z.enum(["loss-free", "low", "resilience"]);
 export type LossRegime = z.infer<typeof LossRegimeSchema>;
 
+export const RegimePolicySchema = z.enum([
+  "verdict",
+  "confirmRequired",
+  "noVerdict",
+  "informational",
+]);
+export type RegimePolicy = z.infer<typeof RegimePolicySchema>;
+
+export const MetricRuleSchema = z.strictObject({
+  tier: z.enum(["verdict", "cpu-gated", "informational"]),
+  unit: z.enum(["ms", "KB", "MB"]),
+  relThreshold: z.number().nonnegative(),
+  absFloor: z.number().nonnegative(),
+  regimes: z.strictObject({
+    "loss-free": RegimePolicySchema,
+    low: RegimePolicySchema,
+    resilience: RegimePolicySchema,
+  }),
+});
+
 export const MetricVerdictSchema = z.enum([
   "REGRESSION",
   "IMPROVEMENT",
@@ -36,6 +56,8 @@ export const CompareMetricResultSchema = z.strictObject({
   metric: z.string(),
   unit: z.enum(["ms", "KB", "MB"]),
   tier: z.enum(["verdict", "cpu-gated", "informational"]),
+  regimePolicy: RegimePolicySchema,
+  confirmRequired: z.boolean(),
   floor: z.number().nonnegative(),
   relativeThreshold: z.number().nonnegative(),
   baseMedian: z.number().nullable(),
@@ -77,11 +99,8 @@ export const CompareResultSchema = z.strictObject({
   overallVerdict: OverallVerdictSchema,
   inconclusiveReason: z.string().nullable(),
   ruleParameters: z.strictObject({
-    relativeThreshold: z.number().nonnegative(),
-    timeFloorMs: z.number().nonnegative(),
-    clickFloorMs: z.number().nonnegative(),
-    transferFloorKb: z.number().nonnegative(),
-    heapFloorMb: z.number().nonnegative(),
+    metrics: z.record(z.string(), MetricRuleSchema),
+    clickDefault: MetricRuleSchema,
     confirmExtraPairs: z.number().int().nonnegative(),
     maxConfirmExtraPairs: z.number().int().nonnegative(),
     lowLossMaxPct: z.number().nonnegative(),

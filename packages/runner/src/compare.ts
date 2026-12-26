@@ -18,14 +18,11 @@ import {
   startNodeMetricsCollector,
 } from "./collect/nodeMetrics.js";
 import {
-  COMPARE_CLICK_FLOOR_MS,
+  CLICK_METRIC_RULE,
   COMPARE_CONFIRM_EXTRA_PAIRS,
-  COMPARE_HEAP_FLOOR_MB,
   COMPARE_LOW_LOSS_MAX_PCT,
   COMPARE_MAX_CONFIRM_EXTRA_PAIRS,
-  COMPARE_RELATIVE_THRESHOLD,
-  COMPARE_TIME_FLOOR_MS,
-  COMPARE_TRANSFER_FLOOR_KB,
+  METRIC_RULES,
 } from "./compareConfig.js";
 import {
   buildAbbaSchedule,
@@ -856,11 +853,8 @@ export async function compareVitaltest(
     overallVerdict,
     inconclusiveReason,
     ruleParameters: {
-      relativeThreshold: COMPARE_RELATIVE_THRESHOLD,
-      timeFloorMs: COMPARE_TIME_FLOOR_MS,
-      clickFloorMs: COMPARE_CLICK_FLOOR_MS,
-      transferFloorKb: COMPARE_TRANSFER_FLOOR_KB,
-      heapFloorMb: COMPARE_HEAP_FLOOR_MB,
+      metrics: METRIC_RULES,
+      clickDefault: CLICK_METRIC_RULE,
       confirmExtraPairs: COMPARE_CONFIRM_EXTRA_PAIRS,
       maxConfirmExtraPairs: COMPARE_MAX_CONFIRM_EXTRA_PAIRS,
       lowLossMaxPct: COMPARE_LOW_LOSS_MAX_PCT,
