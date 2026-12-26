@@ -974,6 +974,9 @@ export async function compareVitaltest(
       resourceLoadDelayMs: pick(
         (p) => p.lcpDiagnostics?.subParts?.resourceLoadDelayMs
       ),
+      requestQueueMs: pick(
+        (p) => p.lcpDiagnostics?.subParts?.requestQueueMs
+      ),
       resourceLoadDurationMs: pick(
         (p) => p.lcpDiagnostics?.subParts?.resourceLoadDurationMs
       ),

@@ -157,6 +157,7 @@ export const CompareResultSchema = z.strictObject({
       base: z.strictObject({
         ttfbMs: z.number().nullable(),
         resourceLoadDelayMs: z.number().nullable(),
+        requestQueueMs: z.number().nullable().optional(),
         resourceLoadDurationMs: z.number().nullable(),
         elementRenderDelayMs: z.number().nullable(),
         distinctElements: z.number().int().min(0),
@@ -166,6 +167,7 @@ export const CompareResultSchema = z.strictObject({
       head: z.strictObject({
         ttfbMs: z.number().nullable(),
         resourceLoadDelayMs: z.number().nullable(),
+        requestQueueMs: z.number().nullable().optional(),
         resourceLoadDurationMs: z.number().nullable(),
         elementRenderDelayMs: z.number().nullable(),
         distinctElements: z.number().int().min(0),

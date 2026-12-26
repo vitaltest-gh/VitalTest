@@ -1,18 +1,41 @@
 /**
- * Pure web.dev LCP sub-parts breakdown and LCP element identity tracking
+ * Pure 5-part LCP breakdown and LCP element identity tracking
  * (informational only; never emits a verdict).
  *
- * For image / resource LCP:
- *   ttfbMs                 = navigation.responseStart
- *   resourceLoadDelayMs    = resource.requestStart - ttfbMs
- *   resourceLoadDurationMs = resource.responseEnd - resource.requestStart
- *   elementRenderDelayMs   = lcpMs - resource.responseEnd
+ * Relationship to upstream definitions:
+ * - GoogleChrome/web-vitals (`src/attribution/onLCP.ts`) defines 4 sub-parts:
+ *     timeToFirstByte      = max(0, responseStart - activationStart)
+ *     lcpRequestStart      = max(ttfb, (resource.requestStart || resource.startTime) - activationStart)
+ *     lcpResponseEnd       = min(lcpValue, max(lcpRequestStart, resource.responseEnd - activationStart))
+ *     resourceLoadDelay    = lcpRequestStart - ttfb
+ *     resourceLoadDuration = lcpResponseEnd - lcpRequestStart
+ *     elementRenderDelay   = lcpValue - lcpResponseEnd
+ *   (When `Timing-Allow-Origin` is missing, `requestStart` is 0 and it falls back to `startTime`.)
+ * - web.dev "Optimize Largest Contentful Paint" describes the 4 parts conceptually
+ *   ("between TTFB and when the browser starts loading the LCP resource" /
+ *   "duration of time it takes to load the LCP resource itself") without specifying
+ *   `requestStart` vs `startTime`.
+ *
+ * Our 5-part breakdown splits `resource.startTime` and `resource.requestStart` so
+ * connection/stream queueing is visible separately while still summing to LCP:
+ *   ttfbMs                 = max(0, navigation.responseStart)
+ *   resourceLoadDelayMs    = max(0, resource.startTime - ttfbMs)
+ *   requestQueueMs         = max(0, effectiveRequestStart - resource.startTime)
+ *                            where effectiveRequestStart = requestStart > 0 ? requestStart : startTime
+ *   resourceLoadDurationMs = max(0, resource.responseEnd - effectiveRequestStart)
+ *   elementRenderDelayMs   = max(0, lcpMs - resource.responseEnd)
+ *
+ * Note: `resourceLoadDelayMs + requestQueueMs` matches `web-vitals`'s `resourceLoadDelay`
+ * (barring prerender `activationStart` and clamping differences).
+ * Do NOT assume HAR timings agree with these parts: Playwright's HAR omits `timings.blocked`
+ * and folds pre-`requestStart` queueing/connection setup into `timings.receive`.
  *
  * For text LCP (no resource URL or no matching resource entry):
- *   ttfbMs                 = navigation.responseStart
+ *   ttfbMs                 = max(0, navigation.responseStart)
  *   resourceLoadDelayMs    = null
+ *   requestQueueMs         = null
  *   resourceLoadDurationMs = null
- *   elementRenderDelayMs   = lcpMs - ttfbMs
+ *   elementRenderDelayMs   = max(0, lcpMs - ttfbMs)
  */
 
 export interface LcpElementInfo {
@@ -22,9 +45,16 @@ export interface LcpElementInfo {
   size: number | null;
 }
 
+export interface LcpResourceTimingRaw {
+  startTime: number;
+  requestStart: number;
+  responseEnd: number;
+}
+
 export interface LcpSubParts {
   ttfbMs: number | null;
   resourceLoadDelayMs: number | null;
+  requestQueueMs?: number | null;
   resourceLoadDurationMs: number | null;
   elementRenderDelayMs: number | null;
 }
@@ -32,16 +62,14 @@ export interface LcpSubParts {
 export interface LcpDiagnostics {
   element: LcpElementInfo | null;
   subParts: LcpSubParts | null;
+  resourceTiming?: LcpResourceTimingRaw | null;
 }
 
 export interface ComputeLcpBreakdownInput {
   lcpMs: number | null;
   element: LcpElementInfo | null;
   navResponseStartMs: number | null;
-  resourceTiming: {
-    requestStart: number;
-    responseEnd: number;
-  } | null;
+  resourceTiming: LcpResourceTimingRaw | null;
 }
 
 function roundMs(value: number): number {
@@ -52,7 +80,11 @@ export function computeLcpBreakdown(
   input: ComputeLcpBreakdownInput
 ): LcpDiagnostics {
   if (input.lcpMs === null || !Number.isFinite(input.lcpMs)) {
-    return { element: input.element, subParts: null };
+    return {
+      element: input.element,
+      subParts: null,
+      resourceTiming: input.resourceTiming ?? null,
+    };
   }
 
   const ttfbMs =
@@ -63,15 +95,18 @@ export function computeLcpBreakdown(
   const isResourceLcp =
     Boolean(input.element?.url) &&
     input.resourceTiming !== null &&
+    Number.isFinite(input.resourceTiming.startTime) &&
     Number.isFinite(input.resourceTiming.requestStart) &&
     Number.isFinite(input.resourceTiming.responseEnd);
 
   if (!isResourceLcp) {
     return {
       element: input.element,
+      resourceTiming: null,
       subParts: {
         ttfbMs,
         resourceLoadDelayMs: null,
+        requestQueueMs: null,
         resourceLoadDurationMs: null,
         elementRenderDelayMs:
           ttfbMs === null ? null : roundMs(input.lcpMs - ttfbMs),
@@ -79,15 +114,25 @@ export function computeLcpBreakdown(
     };
   }
 
-  const reqStart = input.resourceTiming!.requestStart;
+  const rawStart = input.resourceTiming!.startTime;
+  const rawReqStart = input.resourceTiming!.requestStart;
   const respEnd = input.resourceTiming!.responseEnd;
+  // Match web-vitals fallback: when requestStart is 0 (e.g. no Timing-Allow-Origin),
+  // fall back to startTime so queue is 0 and duration starts at startTime.
+  const effectiveReqStart = rawReqStart > 0 ? rawReqStart : rawStart;
 
   return {
     element: input.element,
+    resourceTiming: {
+      startTime: Number(rawStart.toFixed(2)),
+      requestStart: Number(rawReqStart.toFixed(2)),
+      responseEnd: Number(respEnd.toFixed(2)),
+    },
     subParts: {
       ttfbMs,
-      resourceLoadDelayMs: ttfbMs === null ? null : roundMs(reqStart - ttfbMs),
-      resourceLoadDurationMs: roundMs(respEnd - reqStart),
+      resourceLoadDelayMs: ttfbMs === null ? null : roundMs(rawStart - ttfbMs),
+      requestQueueMs: roundMs(effectiveReqStart - rawStart),
+      resourceLoadDurationMs: roundMs(respEnd - effectiveReqStart),
       elementRenderDelayMs: roundMs(input.lcpMs - respEnd),
     },
   };

@@ -30,7 +30,11 @@ interface RawInPageMetrics {
   longTaskTotalMs: number | null;
   lcpElement: LcpElementInfo | null;
   lcpNavResponseStartMs: number | null;
-  lcpResourceTiming: { requestStart: number; responseEnd: number } | null;
+  lcpResourceTiming: {
+    startTime: number;
+    requestStart: number;
+    responseEnd: number;
+  } | null;
   warnings: string[];
 }
 
@@ -241,10 +245,15 @@ const IN_PAGE_COLLECTOR_SCRIPT = String.raw`
         if (lcpElement && lcpElement.url) {
           var resEntries = performance.getEntriesByType("resource");
           for (var r = resEntries.length - 1; r >= 0; r -= 1) {
-            if (resEntries[r].name === lcpElement.url) {
+            var re = resEntries[r];
+            if (
+              re.name === lcpElement.url &&
+              (lcpMs === null || (re.requestStart || re.startTime) <= lcpMs)
+            ) {
               lcpResourceTiming = {
-                requestStart: resEntries[r].requestStart,
-                responseEnd: resEntries[r].responseEnd,
+                startTime: re.startTime,
+                requestStart: re.requestStart,
+                responseEnd: re.responseEnd,
               };
               break;
             }

@@ -50,13 +50,21 @@ export const LcpElementInfoSchema = z.strictObject({
 export const LcpSubPartsSchema = z.strictObject({
   ttfbMs: z.number().min(0).nullable(),
   resourceLoadDelayMs: z.number().min(0).nullable(),
+  requestQueueMs: z.number().min(0).nullable().optional(),
   resourceLoadDurationMs: z.number().min(0).nullable(),
   elementRenderDelayMs: z.number().min(0).nullable(),
+});
+
+export const LcpResourceTimingSchema = z.strictObject({
+  startTime: z.number().min(0),
+  requestStart: z.number().min(0),
+  responseEnd: z.number().min(0),
 });
 
 export const LcpDiagnosticsSchema = z.strictObject({
   element: LcpElementInfoSchema.nullable(),
   subParts: LcpSubPartsSchema.nullable(),
+  resourceTiming: LcpResourceTimingSchema.nullable().optional(),
 });
 
 export const PassResultSchema = z.strictObject({
