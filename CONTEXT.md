@@ -222,8 +222,16 @@ Scheme-aware non-throwing HAR reconciliation (`OK` / `OK_WITH_UNMEASURED` / `MIS
 Adds exact two-sided Mann-Whitney U test on midranks (`separation.ts`), gates final verdicts after confirm-on-flag on practical rule AND `p < COMPARE_SEPARATION_ALPHA` (`0.05`, kept; else `"UNCONFIRMED (within noise)"`), records informational LCP element + web.dev sub-parts diagnostics (verified live on local fixture and `demoblaze.com`, `diff = 0.00 ms` on `6/6` passes), and replays stored `data/samples/{realpage,aa,ab}` comparisons offline via `scripts/replay-verdicts.ts`.
 - **In-sample replay results (`160/160` exact OLD-rule match, `0` mismatches):** real-page A/A (`demoblaze`, `EPYC 7763`) any-verdict `30% → 0/10` at `α = 0.05`; A/A `1%` loss `1/20 → 0/20`; A/B `c1` detection unchanged; `1%` loss payload-LCP `9/10 → 7/10`; real-page detection power **NOT measured**; `ALPHA = 0.05` kept. Existing thresholds and floors are unchanged.
 
-**2.1 — CURRENT: PR comment renderer (`apps/action`)**
-Pure `renderComment(compare)` (with `<!-- vitaltest-pr-report -->` marker, honesty rules, collapsed informational & how-to-read blocks, environment line, assumptions footer, resilience mode, and 60,000-char size guard), idempotent `upsertComment()` with pagination, foreign-comment protection, 403 fork fallback, and secret redaction, plus CLI (`render` / `comment --dry-run`). No Action wrapper, no Docker publishing, no API, no DB.
+**2.1 — DONE: PR comment renderer (`apps/action`)**
+Pure `renderComment(compare, { showUrls })` (`<!-- vitaltest-pr-report -->` marker, human metric names, plain-word verdicts, `n/a` deltas for `INCONCLUSIVE`/`NO_VERDICT`, requested + effective CPU slowdown, `unlimited` limits label, `Flags at` column, run context with query redaction, `"What changed in requests"` HAR diff table, 5-part LCP breakdown docs incl. `requestQueueMs`, plain-language provenance + verbatim TRAI attribution, 60,000-char size guard), idempotent `upsertComment()` with pagination, foreign-comment protection, 403 fork fallback, and secret redaction, plus 6 golden `.md` files.
+
+**2.2a — CURRENT: Composite Action, static-dir mode, header security, and dogfood workflow**
+Decisions recorded for Phase 2.2a:
+- **Advisory only:** never hard-blocks merges; errors post a neutral `"VitalTest could not run: <redacted reason>"` comment and exit `0`.
+- **No shell interpolation of inputs:** composite `apps/action/action.yml` passes every input via `env:` only (no `${{ }}` for inputs inside any `run:` block), and `run-action.ts` invokes processes with argument arrays only (never a shell string).
+- **Never `--network host`:** always creates an isolated per-run Docker bridge network (cleaned up in `finally` and on `SIGINT`/`SIGTERM`).
+- **Header security:** headers are injected via Playwright only for origins listed in `header-origins` (default: base & head origins), passed into Docker via a `0600` temp env-file (never CLI args, never echoed), masked with `::add-mask::`, and redacted across HARs (immediately after `context.close()`, before `invalid/` move or upload), `compare-error.json`, logs, and comments.
+- **No GHCR publishing, no API/DB in Step 2.2a.**
 
 **1.6 — filmstrip**
 Screencast frames via CDP, select the frame at or before each of 1/3/5/7/9s (screencast only emits on visual change), stitch with ffmpeg into one compressed image.
@@ -236,4 +244,4 @@ A developer can point the CLI at a real multi-step flow, get trustworthy median 
 
 ## 9. Current focus
 
-**Phase 1 DONE (1.1–1.5e verified; Step 1.6 filmstrip deferred). Current: Phase 2, Step 2.1 (`apps/action` PR comment renderer + idempotent upsert).** Because the paired design needs no stored baselines, Phase 3 (API/DB) is optional (history, API keys, billing). Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone".
+**Phase 1 DONE (1.1–1.5e verified; Step 1.6 filmstrip deferred). Current: Phase 2, Step 2.2a (`apps/action` composite Action, static-dir mode, header security, dogfood workflow).** Because the paired design needs no stored baselines, Phase 3 (API/DB) is optional (history, API keys, billing). Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone".
