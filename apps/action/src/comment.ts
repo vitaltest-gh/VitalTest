@@ -27,13 +27,13 @@ export interface OctokitLike {
         repo: string;
         issue_number: number;
         body: string;
-      }) => Promise<{ data: { id: number } }>;
+      }) => Promise<{ data: { id: number; html_url?: string } }>;
       updateComment: (params: {
         owner: string;
         repo: string;
         comment_id: number;
         body: string;
-      }) => Promise<{ data: { id: number } }>;
+      }) => Promise<{ data: { id: number; html_url?: string } }>;
     };
   };
 }
@@ -55,6 +55,7 @@ export interface UpsertCommentParams {
 export interface UpsertCommentResult {
   action: "created" | "updated" | "dry-run" | "fallback-summary";
   commentId: number | null;
+  commentUrl: string | null;
   body: string;
   reason?: string;
 }
@@ -128,6 +129,7 @@ export async function upsertComment(
     return {
       action: "dry-run",
       commentId: null,
+      commentUrl: null,
       body: safeBody,
     };
   }
@@ -180,6 +182,7 @@ export async function upsertComment(
       return {
         action: "updated",
         commentId: data.id,
+        commentUrl: data.html_url ?? null,
         body: safeBody,
       };
     }
@@ -196,6 +199,7 @@ export async function upsertComment(
     return {
       action: "created",
       commentId: data.id,
+      commentUrl: data.html_url ?? null,
       body: safeBody,
     };
   } catch (error) {
@@ -208,6 +212,7 @@ export async function upsertComment(
       return {
         action: "fallback-summary",
         commentId: null,
+        commentUrl: null,
         body: safeBody,
         reason,
       };

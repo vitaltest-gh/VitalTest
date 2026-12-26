@@ -1,0 +1,154 @@
+name: "VitalTest Performance Check"
+description: "Advisory pre-merge web performance comparison under kernel-level network shaping (tc netem) and CPU verification."
+
+inputs:
+  base-url:
+    description: "Base http(s) URL (mutually exclusive with base-dir/head-dir)."
+    required: false
+    default: ""
+  head-url:
+    description: "Head http(s) URL (mutually exclusive with base-dir/head-dir)."
+    required: false
+    default: ""
+  base-dir:
+    description: "Static directory for base version (mutually exclusive with base-url/head-url)."
+    required: false
+    default: ""
+  head-dir:
+    description: "Static directory for head version (mutually exclusive with base-url/head-url)."
+    required: false
+    default: ""
+  flow:
+    description: "Optional flow JSON path in caller repo (default: one-step goto)."
+    required: false
+    default: ""
+  preset:
+    description: "Built-in preset name from @vitaltest/presets."
+    required: false
+    default: ""
+  preset-file:
+    description: "Path to a custom preset JSON file."
+    required: false
+    default: ""
+  pairs:
+    description: "Initial number of alternating ABBA pairs (default 3)."
+    required: false
+    default: "3"
+  shaping:
+    description: "Shaping mode: auto | netem | cdp | none."
+    required: false
+    default: "auto"
+  headers:
+    description: "Multiline secret HTTP headers ('Name: value'), applied only to header-origins."
+    required: false
+    default: ""
+  header-origins:
+    description: "Comma-separated http(s) origins allowed to receive headers (default: base and head origins only)."
+    required: false
+    default: ""
+  github-token:
+    description: "GitHub token used to upsert the advisory PR comment."
+    required: false
+    default: ${{ github.token }}
+  comment:
+    description: "Whether to post/update the PR comment (true/false)."
+    required: false
+    default: "true"
+  show-urls:
+    description: "Whether to display tested URLs and origins in the comment (defaults to true for private repos, false for public)."
+    required: false
+    default: ""
+  upload-reports:
+    description: "Whether to upload compare.json and compare.md as workflow artifacts (true/false)."
+    required: false
+    default: "true"
+  upload-har:
+    description: "Whether to upload redacted HAR files as workflow artifacts (true/false)."
+    required: false
+    default: "false"
+  base-ref:
+    description: "Optional base git ref/SHA (defaults to pull_request.base.sha from event)."
+    required: false
+    default: ""
+  head-ref:
+    description: "Optional head git ref/SHA (defaults to pull_request.head.sha from event)."
+    required: false
+    default: ""
+
+outputs:
+  verdict:
+    description: "Overall VitalTest verdict (UNCHANGED, REGRESSION, IMPROVEMENT, UNCONFIRMED, INCONCLUSIVE, RESILIENCE_ONLY, or ERROR)."
+    value: ${{ steps.run.outputs.verdict }}
+  comment-url:
+    description: "URL of the created/updated PR comment, if posted."
+    value: ${{ steps.run.outputs.comment-url }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up pnpm
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (2026-11-03)
+      with:
+        version: "12.27.0"
+
+    - name: Set up Node 24
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (2026-12-02)
+      with:
+        node-version: "24"
+
+    - name: Install action dependencies
+      shell: bash
+      env:
+        VITALTEST_ACTION_PATH: ${{ github.action_path }}
+      run: pnpm --dir "$VITALTEST_ACTION_PATH/../.." install --frozen-lockfile --filter @vitaltest/action...
+
+    - name: Run VitalTest comparison
+      id: run
+      shell: bash
+      env:
+        VITALTEST_ACTION_PATH: ${{ github.action_path }}
+        INPUT_BASE_URL: ${{ inputs.base-url }}
+        INPUT_HEAD_URL: ${{ inputs.head-url }}
+        INPUT_BASE_DIR: ${{ inputs.base-dir }}
+        INPUT_HEAD_DIR: ${{ inputs.head-dir }}
+        INPUT_FLOW: ${{ inputs.flow }}
+        INPUT_PRESET: ${{ inputs.preset }}
+        INPUT_PRESET_FILE: ${{ inputs.preset-file }}
+        INPUT_PAIRS: ${{ inputs.pairs }}
+        INPUT_SHAPING: ${{ inputs.shaping }}
+        INPUT_HEADERS: ${{ inputs.headers }}
+        INPUT_HEADER_ORIGINS: ${{ inputs.header-origins }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_SHOW_URLS: ${{ inputs.show-urls }}
+        INPUT_UPLOAD_REPORTS: ${{ inputs.upload-reports }}
+        INPUT_UPLOAD_HAR: ${{ inputs.upload-har }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        INPUT_HEAD_REF: ${{ inputs.head-ref }}
+        REPO_PRIVATE: ${{ github.event.repository.private }}
+      run: |
+        "$VITALTEST_ACTION_PATH/../../apps/action/node_modules/.bin/tsx" "$VITALTEST_ACTION_PATH/src/run-action.ts"
+
+    - name: Upload VitalTest reports (compare.json, compare.md)
+      if: always() && inputs.upload-reports == 'true' && steps.run.outputs.out-dir != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (2026-10-07)
+      with:
+        name: vitaltest-reports
+        path: |
+          ${{ steps.run.outputs.out-dir }}/compare.json
+          ${{ steps.run.outputs.out-dir }}/compare.md
+          ${{ steps.run.outputs.out-dir }}/compare-error.json
+          ${{ steps.run.outputs.out-dir }}/comment.md
+        if-no-files-found: warn
+        retention-days: 14
+
+    - name: Upload redacted HAR files
+      if: always() && inputs.upload-har == 'true' && steps.run.outputs.out-dir != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (2026-10-07)
+      with:
+        name: vitaltest-hars
+        path: |
+          ${{ steps.run.outputs.out-dir }}/*.har
+          ${{ steps.run.outputs.out-dir }}/invalid/*.har
+        if-no-files-found: warn
+        retention-days: 14
