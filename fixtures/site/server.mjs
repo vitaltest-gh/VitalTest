@@ -408,6 +408,59 @@ export function createFixtureServer(options = {}) {
       return;
     }
 
+    if (reqUrl.pathname === "/test/blob-worker") {
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(`<!doctype html><html><body><h1>Blob Worker Test</h1><p id="status">init</p><script>
+        const src = "self.postMessage('ready'); setInterval(() => {}, 60000);";
+        const url = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
+        const w = new Worker(url);
+        w.onmessage = () => { document.getElementById("status").textContent = "ready"; window.__blobWorkerReady = true; };
+      </script></body></html>`);
+      return;
+    }
+
+    if (reqUrl.pathname === "/test/sse") {
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(`<!doctype html><html><body><h1>SSE Test</h1><p id="status">init</p><script>
+        const es = new EventSource("/api/sse");
+        es.onmessage = (e) => { document.getElementById("status").textContent = e.data; window.__sseConnected = true; };
+      </script></body></html>`);
+      return;
+    }
+
+    if (reqUrl.pathname === "/api/sse") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      res.write("data: connected\n\n");
+      const keepAlive = setInterval(() => {
+        res.write(": ping\n\n");
+      }, 15_000);
+      req.on("close", () => clearInterval(keepAlive));
+      return;
+    }
+
+    if (reqUrl.pathname === "/test/delayed-fetch") {
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(`<!doctype html><html><body><h1>Delayed Fetch Test</h1><p id="status">loading</p><script>
+        fetch("/api/search?q=delayed&delay=2000")
+          .then((r) => r.json())
+          .then(() => { document.getElementById("status").textContent = "done"; window.__delayedDone = true; });
+      </script></body></html>`);
+      return;
+    }
+
     if (reqUrl.pathname === "/api/search") {
       const query = (reqUrl.searchParams.get("q") ?? "").trim() || "item";
       const parsedDelay = Number.parseInt(
