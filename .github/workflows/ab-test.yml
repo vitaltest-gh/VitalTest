@@ -1,4 +1,4 @@
-name: A/B Comparison Validation (Step 1.5)
+name: A/B Comparison Validation (Step 1.5b)
 
 on:
   workflow_dispatch:
@@ -8,6 +8,11 @@ on:
         required: false
         default: "20"
         type: string
+      variants:
+        description: "Comma-separated variants or 'all' (graded variants run on c1 only; payload,task,click run on c1 and c4)"
+        required: false
+        default: "all"
+        type: string
 
 permissions:
   contents: read
@@ -15,7 +20,7 @@ permissions:
 jobs:
   ab-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 350
 
     steps:
       - name: Checkout repository
@@ -45,6 +50,7 @@ jobs:
             echo "CPU: $(grep -m1 'model name' /proc/cpuinfo || echo unknown)"
             echo "docker: $(docker --version)"
             echo "repeats: ${{ inputs.repeats }}"
+            echo "variants: ${{ inputs.variants }}"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -78,14 +84,37 @@ jobs:
           docker compose -f docker/docker-compose.yml build fixture
           docker compose -f docker/docker-compose.yml up -d --wait fixture
 
-      - name: Run A/B comparisons (base vs ?regress=payload|task|click)
+      - name: Run A/B comparisons (original 3 on c1 & c4; graded 5 on c1 only)
         run: |
           set -euo pipefail
           REPEATS="${{ inputs.repeats }}"
+          VARIANTS_INPUT="${{ inputs.variants }}"
           if ! [[ "$REPEATS" =~ ^[0-9]+$ ]] || [ "$REPEATS" -lt 1 ]; then
             echo "Invalid repeats input: $REPEATS" >&2
             exit 1
           fi
+
+          ALL_VARIANTS=("payload" "payload-100k" "payload-50k" "task" "task-half" "click" "click-10" "click-5")
+          if [ "$VARIANTS_INPUT" = "all" ]; then
+            SELECTED=("${ALL_VARIANTS[@]}")
+          else
+            IFS=',' read -r -a SELECTED <<< "$VARIANTS_INPUT"
+            for v in "${SELECTED[@]}"; do
+              case "$v" in
+                payload|payload-100k|payload-50k|task|task-half|click|click-10|click-5) ;;
+                *) echo "Invalid variant '$v' (allowed: ${ALL_VARIANTS[*]})" >&2; exit 1 ;;
+              esac
+            done
+          fi
+
+          # Graded variants run on c1-rate-latency only; original 3 run on c1 and c4.
+          C1_VARIANTS=("${SELECTED[@]}")
+          C4_VARIANTS=()
+          for v in "${SELECTED[@]}"; do
+            case "$v" in
+              payload|task|click) C4_VARIANTS+=("$v") ;;
+            esac
+          done
 
           IMAGE="vitaltest-runner:1.65.2"
           NETWORK="docker_vitaltest"
@@ -97,56 +126,59 @@ jobs:
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "$TMP_DIR"' EXIT
           sed 's|http://localhost:4173|http://fixture:4173|g' fixtures/flows/basic-heavy-work.json > "$TMP_DIR/base.json"
-          for v in payload task click; do
+          for v in "${SELECTED[@]}"; do
             sed 's|http://localhost:4173|http://fixture:4173|g' "fixtures/flows/sensitivity-$v.json" > "$TMP_DIR/$v.json"
           done
 
-          CONDITIONS=("c1-rate-latency" "c4-loss-1")
-          VARIANTS=("payload" "task" "click")
+          run_pair() {
+            local r="$1" cond="$2" variant="$3" rep_tag="$4"
+            local preset_abs="$PWD/fixtures/presets/flake/$cond.json"
+            local limits mem_mb cpus run_out started_at t0 rc dur
+            limits="$(node -e 'const fs=require("node:fs"); const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); console.log(p.device.memoryMb+" "+p.device.cpus);' "$preset_abs")"
+            mem_mb="${limits%% *}"
+            cpus="${limits##* }"
+
+            run_out="$PWD/$OUT_ROOT/$cond/$variant/$rep_tag"
+            mkdir -p "$run_out"
+            started_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+            t0="$(date +%s)"
+
+            set +e
+            docker run --rm --init --ipc=host \
+              --memory "${mem_mb}m" \
+              --cpus "$cpus" \
+              --cap-add=NET_ADMIN \
+              --network "$NETWORK" \
+              -v "$run_out:/app/out" \
+              -v "$preset_abs:/tmp/vitaltest-preset/$cond.json:ro" \
+              -v "$TMP_DIR/base.json:/tmp/vitaltest-base.json:ro" \
+              -v "$TMP_DIR/$variant.json:/tmp/vitaltest-head.json:ro" \
+              "$IMAGE" compare \
+                --base /tmp/vitaltest-base.json \
+                --head /tmp/vitaltest-head.json \
+                --preset-file "/tmp/vitaltest-preset/$cond.json" \
+                --pairs 3 \
+                --shaping netem \
+                --out /app/out > "$run_out/runner.log" 2>&1
+            rc=$?
+            set -e
+
+            dur="$(( $(date +%s) - t0 ))"
+            echo "$rc" > "$run_out/exit-code.txt"
+            printf "%d\t%s\t%s\t%d\t%d\t%s\n" "$r" "$cond" "$variant" "$rc" "$dur" "$started_at" >> "$LOG_TSV"
+            echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Finished cond=$cond variant=$variant $rep_tag exit=$rc duration=${dur}s"
+          }
 
           for ((r = 1; r <= REPEATS; r += 1)); do
             ROUND_T0="$(date +%s)"
             REP_TAG="$(printf "rep-%02d" "$r")"
             echo "=== [$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Repeat $r/$REPEATS ($REP_TAG) ==="
 
-            for cond in "${CONDITIONS[@]}"; do
-              PRESET_REL="fixtures/presets/flake/$cond.json"
-              PRESET_ABS="$PWD/$PRESET_REL"
-              LIMITS="$(node -e 'const fs=require("node:fs"); const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); console.log(p.device.memoryMb+" "+p.device.cpus);' "$PRESET_ABS")"
-              MEM_MB="${LIMITS%% *}"
-              CPUS="${LIMITS##* }"
-
-              for variant in "${VARIANTS[@]}"; do
-                RUN_OUT="$PWD/$OUT_ROOT/$cond/$variant/$REP_TAG"
-                mkdir -p "$RUN_OUT"
-                STARTED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-                T0="$(date +%s)"
-
-                set +e
-                docker run --rm --init --ipc=host \
-                  --memory "${MEM_MB}m" \
-                  --cpus "$CPUS" \
-                  --cap-add=NET_ADMIN \
-                  --network "$NETWORK" \
-                  -v "$RUN_OUT:/app/out" \
-                  -v "$PRESET_ABS:/tmp/vitaltest-preset/$cond.json:ro" \
-                  -v "$TMP_DIR/base.json:/tmp/vitaltest-base.json:ro" \
-                  -v "$TMP_DIR/$variant.json:/tmp/vitaltest-head.json:ro" \
-                  "$IMAGE" compare \
-                    --base /tmp/vitaltest-base.json \
-                    --head /tmp/vitaltest-head.json \
-                    --preset-file "/tmp/vitaltest-preset/$cond.json" \
-                    --pairs 3 \
-                    --shaping netem \
-                    --out /app/out > "$RUN_OUT/runner.log" 2>&1
-                RC=$?
-                set -e
-
-                DUR="$(( $(date +%s) - T0 ))"
-                echo "$RC" > "$RUN_OUT/exit-code.txt"
-                printf "%d\t%s\t%s\t%d\t%d\t%s\n" "$r" "$cond" "$variant" "$RC" "$DUR" "$STARTED_AT" >> "$LOG_TSV"
-                echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Finished cond=$cond variant=$variant $REP_TAG exit=$RC duration=${DUR}s"
-              done
+            for v in "${C1_VARIANTS[@]}"; do
+              run_pair "$r" "c1-rate-latency" "$v" "$REP_TAG"
+            done
+            for v in "${C4_VARIANTS[@]}"; do
+              run_pair "$r" "c4-loss-1" "$v" "$REP_TAG"
             done
 
             if [ "$r" -eq 1 ]; then
