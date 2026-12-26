@@ -1,97 +1,207 @@
 # VitalTest
 
-**Pre-merge web performance and mobile-resilience testing for real Indian networks and budget Android devices.**
+**Advisory pre-merge web performance testing for slow mobile networks.**
 
-> **Status: pre-alpha (Phase 1).** The runner is under active development. The GitHub Action, hosted API, and dashboard described below are planned, not built.
+VitalTest runs your PR's base and head side by side in the **same GitHub Actions job**, inside Dockerized Chromium with kernel-level network shaping (`tc netem`) and per-pass CPU throttling verification, and posts a single updating PR comment showing raw metrics, which requests changed, and which LCP sub-parts drove the shift.
 
-## Why
+No 0–100 scores. No predictions or models. Advisory only—it never blocks merging by default.
 
-Most web apps are built and tested on fast laptops and office fiber. A large share of real users in Tier-2/3/4 India open them on low-end Android phones over congested, high-latency, lossy 4G. Pages that feel instant in development load slowly, freeze on tap, or break for them, and regressions usually ship because nobody tested under those conditions.
+## Quick start
 
-VitalTest runs your real user flows under realistic constraints *before* a pull request merges, and shows you what changed.
+Pin third-party actions and VitalTest by full commit SHA (replace `<vitaltest-commit-sha>` with the full SHA of a [release tag](./RELEASING.md)):
 
-## How it works
-
-1. You describe a flow (open page → search → add to cart → checkout) in a small JSON file.
-2. VitalTest runs it in headless Chromium (Playwright) under a **preset**: network speed, latency, jitter, packet loss, CPU slowdown, and memory cap.
-3. It runs the flow **3 times and reports the median** (plus the spread), so CI noise doesn't produce false alarms.
-4. It outputs raw, verifiable metrics: **LCP, TBT, scripted click-to-paint latency, JS heap peak, total transferred**, a HAR waterfall, and a **5-frame filmstrip** (1s, 3s, 5s, 7s, 9s).
-
-No black-box 0–100 score. No predictions or models. Every number comes from a real browser run.
-
-## Principles
-
-- **Real measurements only.** No simulated or predicted load times.
-- **Advisory, not blocking.** CI runners are noisy; v1 never blocks a merge by default.
-- **Your code stays with you.** The GitHub Action runs inside your CI and reads only the PR's `git diff` locally. AI hints are optional (bring your own key) and can be turned off entirely with `--no-ai`.
-- **Honest about limits.** See below.
-
-## Roadmap
-
-| Phase | What | Status |
-|---|---|---|
-| 1 | Standalone runner CLI: presets, multi-step flows, 3-pass median, HAR, filmstrip | In progress |
-| 2 | GitHub Action posting a single, updating PR comment with diff vs `main` | Planned |
-| 3 | Thin API: stored baselines and API keys | Planned |
-| 4 | Optional AI root-cause hints anchored to the PR diff | Planned |
-| 5 | Billing, landing page, trend dashboard | Planned |
-
-## Quick start (development)
-
-Requirements: Node LTS (24), pnpm. Linux is required to verify kernel-level network shaping.
-
-```bash
-pnpm install
-pnpm typecheck
-pnpm test
-
-# inspect a preset
-pnpm --filter @vitaltest/presets run show-preset tier3-patchy-4g
+```yaml
+on: pull_request
+permissions: { pull-requests: write, contents: read }
+jobs:
+  vitaltest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: <owner>/VitalTest/apps/action@<vitaltest-commit-sha>
+        with:
+          base-url: https://prod.example.com/
+          head-url: https://preview.example.com/
+          preset: tier2-jio-peak
 ```
 
-Runner usage (arrives in Phase 1.2):
+For static sites, check out base and head into separate folders and pass `base-dir` / `head-dir` instead of URLs (see [`.github/workflows/demo-pr.yml`](./.github/workflows/demo-pr.yml)).
 
-```bash
-vitaltest run --flow flows/checkout.json --preset tier3-patchy-4g --passes 3 --out ./out
-```
+## Example PR comment
 
-## Presets
+Captured verbatim from a real Docker + `tc netem` static-mode run (`apps/action/fixtures/static-hero-regression.md`):
 
-| Preset | Intent |
+````markdown
+<!-- vitaltest-pr-report -->
+
+## VitalTest: Possible regression: Transferred bytes +251.4 KB (+310.8%), LCP +576.0 ms (+52.1%)
+
+**Run:** base static build of [`38af117`](https://github.com/org/demo/commit/38af117000000000000000000000000000000000) · head static build of [`abcdef0`](https://github.com/org/demo/commit/abcdef0000000000000000000000000000000000) · flow `page load` · preset `c1-rate-latency` · [workflow run](https://github.com/org/demo/actions/runs/12345) · 2026-12-26 19:16:49 UTC
+
+Advisory only — this report does not block merging.
+
+| Metric | Base median | Head median | Δ abs | Δ % | Verdict | Flags at | p-value | Base min–max | Head min–max |
+|---|---:|---:|---:|---:|---|---|---:|---|---|
+| LCP | 1106.0 ms | 1682.0 ms | +576.0 ms | +52.1% | Possible regression | >10% and >50 ms | 0.0022 | 1052.0–1140.0 ms | 1624.0–1720.0 ms |
+| FCP | 580.0 ms | 584.0 ms | +4.0 ms | +0.7% | No significant change | >10% and >50 ms | 0.9697 | 572.0–612.0 ms | 536.0–636.0 ms |
+| TBT (lab) | 0.0 ms | 0.0 ms | +0.0 ms | +0.0% | No significant change | >10% and >50 ms | 1.0000 | 0.0–0.0 ms | 0.0–0.0 ms |
+| Transferred bytes | 80.9 KB | 332.3 KB | +251.4 KB | +310.8% | Possible regression | >5% and >5 KB | 0.0022 | 80.9–80.9 KB | 332.3–332.3 KB |
+
+### Where the LCP change comes from
+
+**Resource load duration** (+555.0 ms: 569.1 ms → 1124.2 ms) was the largest contributor among the LCP sub-parts.
+
+| Sub-part | Base median | Head median | Δ |
+|---|---:|---:|---:|
+| Resource load duration (largest contributor) | 569.1 ms | 1124.2 ms | +555.0 ms |
+| Resource load delay | 27.6 ms | 24.8 ms | -2.8 ms |
+| Request queue | 161.4 ms | 159.3 ms | -2.1 ms |
+| Element render delay | 10.4 ms | 11.4 ms | +1.0 ms |
+| TTFB | 335.5 ms | 336.3 ms | +0.8 ms |
+
+<details open>
+<summary>What changed in requests (1)</summary>
+
+| Request | Type | Change | Base median | Head median | Δ |
+|---|---|---|---:|---:|---:|
+| `GET /hero.bmp` | image | larger | 78.2 KB | 329.6 KB | +251.4 KB |
+
+_Grouped by method + path; the page's own origin is treated as the same site on both sides (moved resources appear as removed + new; query string dropped). Per-side median across valid passes (base=6, head=6); missing entries count as 0. Entries without sizes and non-network schemes (blob:, data:, etc.) are ignored. Showing up to 10 rows with |Δ| >= 1 KB._
+
+</details>
+
+**Environment:** shaping=`netem` · CPU slowdown: requested `4x`, effective median base `3.71x`, head `3.97x` · invalid passes replaced: `5` (base 2, head 3) · CPU: `13th Gen Intel(R) Core(TM) i5-13450HX` · preset: `c1-rate-latency`.
+
+<details>
+<summary>Informational metrics &amp; LCP diagnostics</summary>
+
+| Metric | Key | Base median | Head median | Δ abs | Δ % | Base min–max | Head min–max |
+|---|---|---:|---:|---:|---:|---|---|
+| Long task count | `longTaskCount` | 0 count | 0 count | +0 | n/a | 0–0 | 0–0 |
+| Long task total | `longTaskTotalMs` | 0.0 ms | 0.0 ms | +0.0 ms | n/a | 0.0–0.0 ms | 0.0–0.0 ms |
+| JS heap peak | `jsHeapPeakMb` | 1.5 MB | 1.6 MB | +0.1 MB | +3.9% | 1.5–1.7 MB | 1.5–1.7 MB |
+
+**LCP breakdown (medians, informational only)**
+
+| Side | TTFB | Resource load delay | Request queue | Resource load duration | Element render delay | Distinct elements | Changed passes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| base | 335.5 ms | 27.6 ms | 161.4 ms | 569.1 ms | 10.4 ms | 1 | 0 |
+| head | 336.3 ms | 24.8 ms | 159.3 ms | 1124.2 ms | 11.4 ms | 1 | 0 |
+
+- Base LCP element(s): `IMG#hero-img (/hero.bmp)`
+- Head LCP element(s): `IMG#hero-img (/hero.bmp)`
+
+</details>
+
+<details>
+<summary>How to read this</summary>
+
+- **Advisory only:** this report does not block merging in v1.
+- **Design:** 6 counted pass(es) per side (base/head), measured in alternating ABBA order inside the same job.
+- **Confirm round:** Yes (+3 extra alternating pairs were run after round 1).
+- **Separation threshold (alpha):** `0.05` (Mann-Whitney U test on combined passes after confirm round).
+- **Low-loss boundary:** `1%` packet loss (above this is resilience-only, no verdicts).
+
+**Rule parameters from `compare.json`:**
+- LCP (`lcpMs`): relative > `10%` and absolute > `50 ms`
+- FCP (`fcpMs`): relative > `10%` and absolute > `50 ms`
+- TBT (lab) (`tbtMs`): relative > `10%` and absolute > `50 ms`
+- Transferred bytes (`totalTransferredKb`): relative > `5%` and absolute > `5 KB`
+
+**LCP breakdown definitions (informational only):**
+- **TTFB:** `navigation.responseStart`.
+- **Resource load delay:** `max(0, resource.startTime - TTFB)` (discovery/parse delay; note `web-vitals` `onLCP` folds queueing into `resourceLoadDelay` when `Timing-Allow-Origin` exposes `requestStart`).
+- **Request queue:** `max(0, effectiveRequestStart - resource.startTime)` where `effectiveRequestStart = requestStart || startTime` (connection/stream queueing; `0` when `requestStart` is unavailable).
+- **Resource load duration:** `max(0, resource.responseEnd - effectiveRequestStart)` (matches `web-vitals` `onLCP` fallback when `requestStart` is `0`).
+- **Element render delay:** `max(0, LCP - resource.responseEnd)` (or `LCP - TTFB` for text LCP).
+- HAR timings are **not** guaranteed to agree with these parts: Playwright's HAR omits `timings.blocked` and folds pre-`requestStart` queueing into `timings.receive`.
+
+</details>
+
+<details>
+<summary>Warnings (7)</summary>
+
+- Replaced invalid passes due to CPU throttle verification/crash (base retries=2, head retries=3).
+- Preset "c1-rate-latency" uses unverified placeholder values (provenance.verified=false).
+- base attempt 1 (initial): INVALID PASS (base slot 1, excluded): Pre-flow effective CPU slowdown 1.06x outside [2.8x, 5.6x] for requested 4x.
+- head attempt 1 (initial): INVALID PASS (head slot 1, excluded): Pre-flow effective CPU slowdown 1.12x outside [2.8x, 5.6x] for requested 4x.
+- base attempt 3 (initial): INVALID PASS (base slot 2, excluded): Post-flow effective CPU slowdown 1.04x outside [2.8x, 5.6x] for requested 4x.
+- head attempt 4 (initial): INVALID PASS (head slot 3, excluded): Pre-flow effective CPU slowdown 1.19x outside [2.8x, 5.6x] for requested 4x.
+- head attempt 7 (confirm): INVALID PASS (head slot 5, excluded): Post-flow effective CPU slowdown 2.64x outside [2.8x, 5.6x] for requested 4x.
+
+</details>
+
+---
+**Assumptions & limits:** preset `c1-rate-latency` (origin: `custom`) · limits: `2048 MB` RAM, `2` CPUs · target: `4087 kbps` down, `150 ms` RTT.
+The network numbers in this preset are assumptions or placeholders, not values measured from public data.
+Does **not** emulate real Android device thermal throttling or OEM memory killers; CPU slowdown is a multiplier on the runner CPU, so CPU-bound timings vary with host speed. TBT (lab) and scripted click-to-paint are lab proxies for INP, not INP itself.
+````
+
+## Action inputs
+
+| Input | Required | Default | Description |
+|---|---|---|---|
+| `base-url` | No | _(empty)_ | Base http(s) URL (mutually exclusive with base-dir/head-dir). |
+| `head-url` | No | _(empty)_ | Head http(s) URL (mutually exclusive with base-dir/head-dir). |
+| `base-dir` | No | _(empty)_ | Static directory for base version (mutually exclusive with base-url/head-url). |
+| `head-dir` | No | _(empty)_ | Static directory for head version (mutually exclusive with base-url/head-url). |
+| `flow` | No | _(empty)_ | Optional flow JSON path in caller repo (default: one-step goto). |
+| `preset` | No | _(empty)_ | Built-in preset name from @vitaltest/presets. |
+| `preset-file` | No | _(empty)_ | Path to a custom preset JSON file. |
+| `pairs` | No | `3` | Initial number of alternating ABBA pairs (default 3). |
+| `shaping` | No | `auto` | Shaping mode: auto \| netem \| cdp \| none. |
+| `headers` | No | _(empty)_ | Multiline secret HTTP headers ('Name: value'), applied only to header-origins. |
+| `header-origins` | No | _(empty)_ | Comma-separated http(s) origins allowed to receive headers (default: base and head origins only). |
+| `github-token` | No | `${{ github.token }}` | GitHub token used to upsert the advisory PR comment. |
+| `comment` | No | `true` | Whether to post/update the PR comment (true/false). |
+| `show-urls` | No | _(empty)_ | Whether to display tested URLs and origins in the comment (defaults to true for private repos, false for public). |
+| `upload-reports` | No | `true` | Whether to upload compare.json and compare.md as workflow artifacts (true/false). |
+| `upload-har` | No | `false` | Whether to upload redacted HAR files as workflow artifacts (true/false). |
+| `base-ref` | No | _(empty)_ | Optional base git ref/SHA (defaults to pull_request.base.sha from event). |
+| `head-ref` | No | _(empty)_ | Optional head git ref/SHA (defaults to pull_request.head.sha from event). |
+| `max-minutes` | No | `20` | Maximum wall-clock runtime in minutes before VitalTest kills the runner, cleans up, posts a neutral notice, and exits 0. |
+| `image-mode` | No | _(empty)_ | Runner image mode: pinned \| local (defaults to pinned when apps/action/image-digest.json exists, else local). |
+
+## Outputs
+
+| Output | Description |
 |---|---|
-| `tier2-jio-peak` | Typical Tier-2 city 4G during peak hours |
-| `tier3-patchy-4g` | Higher latency, jitter, and loss |
-| `budget-android-floor` | Slow network plus a heavily slowed CPU and 2 GB RAM |
+| `verdict` | `UNCHANGED`, `REGRESSION`, `IMPROVEMENT`, `UNCONFIRMED`, `INCONCLUSIVE`, `RESILIENCE_ONLY`, or `ERROR`. |
+| `comment-url` | URL of the created/updated PR comment, if posted. |
 
-> **Current preset values are placeholders** (`provenance.verified: false`). They will be replaced with numbers derived from public TRAI MySpeed and Google CrUX data, and the source will be recorded in each preset.
+## How accurate is it?
 
-## Limitations (read these)
+All numbers below come from actual GitHub Actions runs recorded in this repository. They are **fixture-based, small samples**, and only one real public page has been tested so far—treat thresholds as unvalidated on arbitrary production apps.
 
-- Linux container throttling **does not** replicate Android OEM thermal throttling or exact Android out-of-memory tab kills.
-- CPU slowdown is a **multiplier on the host CPU**, so results vary between machines. Each run records the environment and a CPU benchmark so this is visible.
-- TBT and scripted click-to-paint are **lab proxies for INP**, not INP itself.
-- Under 3% packet loss (`tier3-patchy-4g`) with `tc netem`, LCP varied from **6.48 s to 18.60 s** across 3 passes (`[9368, 18600, 6484]`, `cv = 0.450`) on a deterministic fixture (`out/docker-netem`). **Lossy presets are not suitable for median diffing.** Current loss values are unverified placeholder assumptions (the updated TRAI MySpeed app states it measures latency, jitter, and packet loss, while legacy `data.gov.in` CSV exports document throughput and signal strength only; actual published export schemas have not yet been verified).
-- **CPU throttling is verified per pass and effective slowdown is reported** — VitalTest never claims to emulate a specific phone. In VirtualBox VM tests, CDP `Emulation.setCPUThrottlingRate({ rate: 4 })` landed in band in `10–16` of `20` trials (conditions `c1`–`c5`). On GitHub `ubuntu-latest` (two runs on different CPU models: `AMD EPYC 7763` and `9V45`), both `c1` and `c3` hit `20/20` in band (`3.93x–4.44x` for requested `4x`). As far as tested, the instability is VM-specific; the reference environment is a GitHub-hosted runner, and per-pass verification remains active as a safeguard. **Not yet tested on the GitHub-hosted runner:** Docker `--cpus` limits, `tc netem`, and concurrent-load conditions. Chromium's `longtask` durations (and therefore TBT) are also noisy under throttling for single short tasks.
-- The shaping probe's `achievedDownloadKbps` reads low on short transfers at high RTT due to TCP slow start (for example, on the ~3 MB probe at 250 ms RTT with a 50 Mbps cap, `calibration-latency-only` achieved ~10 Mbps).
-- Kernel-level shaping (`tc netem`) needs Linux and `NET_ADMIN`. When unavailable, VitalTest falls back to browser-level emulation (no jitter or packet loss) and **labels the fallback** in the results.
-- GitHub-hosted runners are in the US and add latency to Indian sites. Accurate results for Indian origins will eventually require an India-region runner.
-- The manual flake study workflow (`.github/workflows/flake-study.yml`, default 20 rounds x 6 conditions) is **long-running** (timeout 330 min); check your GitHub Actions free minutes / billing plan before dispatching it.
+- **Same-job vs cross-job:** TBT medians for the exact same code shifted across three runner CPU models (`805 ms`, `1208 ms`, `1518 ms`). That is why VitalTest compares base and head in the **same job**, alternating ABBA order.
+- **CPU throttling verification:** On GitHub `ubuntu-latest` (`AMD EPYC 7763` and `9V45`), `20/20` trials landed in band for `4x` requested throttling (`3.93x–4.44x`). On a local VirtualBox VM, only `10–16/20` landed in band—so per-pass verification stays enabled as a safeguard.
+- **A/A false positives (before Mann-Whitney separation):** On `Xeon 8573C` (`20` comparisons/condition), loss-free `c1` flagged `0/20`; `1%` loss `c4` flagged `4/20` in round 1 and `1/20` after confirm-on-flag. On one real page (`demoblaze.com`, `EPYC 7763`, `10` A/A comparisons), `3/10` produced final LCP verdicts before separation gating.
+- **In-sample replay with Mann-Whitney separation (`α = 0.05`):** Replaying `160` stored comparisons cut `demoblaze.com` A/A verdicts from `3/10` to `0/10` and `1%` loss A/A from `1/20` to `0/20`, kept `c1` A/B detection unchanged, and reduced `1%` loss payload-LCP detection from `9/10` to `7/10`. Real-page **detection power** has **not** been measured yet.
+- **A/B detection (fixture, `Xeon 6973P-C`, `10` comparisons/cell):** Caught click `+79.5 ms` and `+20.4 ms` (`10/10`), missed `+1.6 ms` (`0/10`); caught `+200 KB` payload LCP (`10/10`) and `+100 KB` bytes (`10/10`), missed `+51 KB` bytes (`4.9%` vs `5%` rule); caught `+1` fixed-work task TBT (`9/10`), missed half-task (`0/10`).
 
-## Data sources
+## Limits
 
-Network presets use only commercially permissible public data: TRAI MySpeed (GODL) and Google CrUX. Datasets with non-commercial licenses are not used.
+- Needs a **Linux** runner with Docker and `sch_netem` / `ifb` kernel modules for `tc netem` (otherwise falls back to `cdp-emulation` without jitter/packet loss and labels the fallback clearly).
+- Tests **public/container-reachable URLs or static build directories**—no direct localhost app startup yet.
+- **Advisory only:** never blocks merges in v1; errors post a neutral notice and exit `0`.
+- **Thresholds are not yet validated** across many real production sites.
+- **Preset RTT, jitter, and packet loss are assumptions** until `provenance.verified === true`. Bandwidth percentiles in `fixtures/presets/flake/` come from TRAI MySpeed (Feb–Mar 2025, GODL); see [`pipelines/trai/ATTRIBUTION.md`](./pipelines/trai/ATTRIBUTION.md).
+- Under `3%` packet loss, LCP on a deterministic fixture swung `6.5 s – 18.6 s` (`cv = 0.45`). High-loss presets run in **resilience mode** (min/median/max only, no verdicts).
+- Does **not** emulate real Android thermal throttling or OEM OOM tab kills. CPU slowdown is a multiplier on the runner CPU. TBT and scripted click-to-paint are lab proxies for INP, not INP itself.
+- GitHub-hosted runners are typically in the US; distance to non-US origins adds latency.
+- The runner container image is currently **`linux/amd64` only**.
 
-## Project layout
+## Security
 
-```text
-packages/presets   # versioned network + device presets (Zod-validated)
-packages/runner    # Playwright harness, shaping, metrics, filmstrip
-fixtures/site      # small deterministic site used to test the runner
-docker/            # pinned runner image
-```
+See [`SECURITY.md`](./SECURITY.md) for the vulnerability reporting process, threat model, header handling/redaction, container capability hardening (`--cap-drop ALL --cap-add NET_ADMIN --security-opt no-new-privileges`), and fork PR behaviour.
 
-See [`CONTEXT.md`](./CONTEXT.md) for full scope, conventions, and rules for contributors and coding agents.
+## Documentation
+
+- [`ARCHITECTURE.md`](./ARCHITECTURE.md) — system design, metrics, isolation, and diffing
+- [`CONTRIBUTING.md`](./CONTRIBUTING.md) — local development, Action bundling, and testing conventions
+- [`RELEASING.md`](./RELEASING.md) — GHCR image publishing, digest pinning, and tagging
+- [`SECURITY.md`](./SECURITY.md) — private disclosure and security controls
 
 ## License
 
-TBD.
+Licensed under the [Apache License 2.0](./LICENSE). See [`NOTICE`](./NOTICE) for dataset attribution (TRAI MySpeed, GODL).

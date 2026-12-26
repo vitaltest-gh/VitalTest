@@ -1,5 +1,6 @@
 {
   "name": "vitaltest",
+  "license": "Apache-2.0",
   "private": true,
   "packageManager": "pnpm@12.27.0",
   "engines": {
