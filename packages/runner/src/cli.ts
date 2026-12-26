@@ -2,8 +2,17 @@ import { Command } from "commander";
 import { CompareCliOptionsSchema, RunCliOptionsSchema } from "./cliOptions.js";
 import { compareVitaltest, resolveTargetToFlow } from "./compare.js";
 import { loadFlow, urlToFlow } from "./flow/schema.js";
+import { parseHeadersFromEnv, redactSecretsText } from "./redact.js";
 import { runVitaltest } from "./run.js";
 import { shouldExitNonZero } from "./shaping/cpuVerify.js";
+
+function getEnvHeaderSecrets(): string[] {
+  try {
+    return Object.values(parseHeadersFromEnv(process.env));
+  } catch {
+    return [];
+  }
+}
 
 const program = new Command();
 
@@ -115,7 +124,7 @@ program
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.error(`Error: ${message}`);
+      console.error(`Error: ${redactSecretsText(message, getEnvHeaderSecrets())}`);
       process.exitCode = 1;
     }
   });
@@ -209,7 +218,7 @@ program
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.error(`Error: ${message}`);
+      console.error(`Error: ${redactSecretsText(message, getEnvHeaderSecrets())}`);
       process.exitCode = 1;
     }
   });

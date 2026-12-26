@@ -19,12 +19,16 @@ export function writeErrorArtifact(
     side: "base" | "head" | null;
     attempt: number | null;
     partialPasses: unknown[];
+    redactText?: (text: string) => string;
   }
 ): void {
   try {
     mkdirSync(outDir, { recursive: true });
-    const message = error instanceof Error ? error.message : String(error);
-    const stack = error instanceof Error ? error.stack ?? null : null;
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const rawStack = error instanceof Error ? error.stack ?? null : null;
+    const redact = meta.redactText ?? ((s: string) => s);
+    const message = redact(rawMessage);
+    const stack = rawStack === null ? null : redact(rawStack);
     const payload: ErrorArtifactPayload = {
       message,
       stack,
@@ -33,11 +37,8 @@ export function writeErrorArtifact(
       attempt: meta.attempt,
       partialPasses: meta.partialPasses,
     };
-    writeFileSync(
-      join(outDir, fileName),
-      `${JSON.stringify(payload, null, 2)}\n`,
-      "utf8"
-    );
+    const serialized = `${JSON.stringify(payload, null, 2)}\n`;
+    writeFileSync(join(outDir, fileName), redact(serialized), "utf8");
   } catch {
     // Never mask the original exception if writing the error artifact fails.
   }

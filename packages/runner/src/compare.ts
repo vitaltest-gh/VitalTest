@@ -45,6 +45,14 @@ import {
 } from "./compare.schema.js";
 import { buildEnvironmentBlock } from "./env.js";
 import { loadFlow, urlToFlow, type Flow } from "./flow/schema.js";
+import {
+  parseHeaderOriginsEnv,
+  parseHeadersFromEnv,
+  redactHarFileInPlace,
+  redactQueryParams,
+  redactSecretsText,
+  shouldApplyHeadersToUrl,
+} from "./redact.js";
 import { computeResourceDiffFromHarFiles } from "./resourceDiff.js";
 import {
   isOomSuspectedError,
@@ -223,6 +231,18 @@ export async function compareVitaltest(
   const cpuBenchmark = runCpuBenchmark();
   const baseFirstGotoUrl = getFirstGotoUrl(options.baseFlow);
   const headFirstGotoUrl = getFirstGotoUrl(options.headFlow);
+  const extraHeaders = parseHeadersFromEnv(process.env);
+  const extraHeaderNames = Object.keys(extraHeaders);
+  const extraHeaderSecretValues = Object.values(extraHeaders);
+  const allowedHeaderOrigins =
+    extraHeaderNames.length > 0
+      ? parseHeaderOriginsEnv(process.env.VITALTEST_HEADER_ORIGINS, [
+          baseFirstGotoUrl,
+          headFirstGotoUrl,
+        ])
+      : new Set<string>();
+  const redactText = (text: string) =>
+    redactSecretsText(text, extraHeaderSecretValues);
   const probeTarget = baseFirstGotoUrl ? parseProbeTarget(baseFirstGotoUrl) : null;
 
   let baselineRttMs: number | null = null;
@@ -438,12 +458,32 @@ export async function compareVitaltest(
       return applyCdpShaping(cdp, preset, effectiveMode, appliedLimits);
     };
 
+    const installHeaderRoute = async (
+      ctx: Awaited<ReturnType<Browser["newContext"]>>
+    ) => {
+      if (extraHeaderNames.length === 0) return;
+      await ctx.route("**/*", async (route) => {
+        const req = route.request();
+        if (shouldApplyHeadersToUrl(req.url(), allowedHeaderOrigins)) {
+          await route.continue({
+            headers: {
+              ...req.headers(),
+              ...extraHeaders,
+            },
+          });
+          return;
+        }
+        await route.continue();
+      });
+    };
+
     // One discarded warmup pass per side (base, then head) on the warm browser process.
     phase = "warmup";
     for (const side of ["base", "head"] as const) {
       currentSide = side;
       currentAttempt = 0;
       const context = await browser.newContext();
+      await installHeaderRoute(context);
       const page = await context.newPage();
       const warmupTracker = installNetworkTracker(page);
       const cdp = await context.newCDPSession(page);
@@ -506,6 +546,7 @@ export async function compareVitaltest(
         let inFlightRequests: string[] = [];
 
         try {
+          await installHeaderRoute(context);
           await installInPageCollector(context);
           const page = await context.newPage();
           page.on("crash", () => {
@@ -586,6 +627,11 @@ export async function compareVitaltest(
           await cdp.detach();
           cdp = null;
           await context.close();
+
+          // Redact HAR immediately after context.close(), before reconciliation, invalid/ move, or upload.
+          if (existsSync(harPath)) {
+            redactHarFileInPlace(harPath, extraHeaderNames, extraHeaderSecretValues);
+          }
 
           const transferReconciliation = reconcileTransfer(
             nodeMetrics.totalTransferredKb,
@@ -687,6 +733,11 @@ export async function compareVitaltest(
             await context.close();
           } catch {
             // ignore teardown error after crash
+          }
+
+          // Redact HAR immediately after context.close(), before moving to invalid/ or upload.
+          if (existsSync(harPath)) {
+            redactHarFileInPlace(harPath, extraHeaderNames, extraHeaderSecretValues);
           }
 
           const failedCpuThrottle: CpuThrottleInfo = evaluateCpuThrottlePass({
@@ -836,6 +887,7 @@ export async function compareVitaltest(
       side: currentSide,
       attempt: currentAttempt,
       partialPasses: passResults,
+      redactText,
     });
     throw fatalError;
   } finally {
@@ -1061,7 +1113,37 @@ export async function compareVitaltest(
     runUrl: options.runUrl,
   });
 
-  const candidate: CompareResult = {
+  const redactComparePayload = (value: unknown): unknown => {
+    if (typeof value === "string") return redactText(value);
+    if (Array.isArray(value)) return value.map(redactComparePayload);
+    if (value && typeof value === "object") {
+      const copy: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        copy[k] = redactComparePayload(v);
+      }
+      return copy;
+    }
+    return value;
+  };
+
+  if (context) {
+    if (context.baseUrl) context.baseUrl = redactQueryParams(context.baseUrl);
+    if (context.headUrl) context.headUrl = redactQueryParams(context.headUrl);
+    if (context.runUrl) context.runUrl = redactQueryParams(context.runUrl);
+    if (context.flowName?.startsWith("url:")) {
+      context.flowName = `url:${redactQueryParams(context.flowName.slice(4))}`;
+    }
+  }
+  const safeWarnings = warnings.map(redactText);
+  const safePasses = passResults.map((p) => ({
+    ...p,
+    warnings: p.warnings.map(redactText),
+    invalidReason: p.invalidReason === null ? null : redactText(p.invalidReason),
+    error: p.error === null ? null : redactText(p.error),
+    inFlightRequests: p.inFlightRequests?.map((u) => redactText(redactQueryParams(u))),
+  }));
+
+  const candidate: CompareResult = redactComparePayload({
     schemaVersion: 1,
     timestamp: new Date().toISOString(),
     ...(context ? { context } : {}),
@@ -1107,9 +1189,9 @@ export async function compareVitaltest(
     metrics,
     lcpDiagnostics: lcpDiagnosticsSummary,
     resourceDiff,
-    passes: passResults,
-    warnings,
-  };
+    passes: safePasses,
+    warnings: safeWarnings,
+  }) as CompareResult;
 
   const validated = CompareResultSchema.parse(candidate);
   writeFileSync(
@@ -1117,7 +1199,11 @@ export async function compareVitaltest(
     `${JSON.stringify(validated, null, 2)}\n`,
     "utf8"
   );
-  writeFileSync(join(outDir, "compare.md"), formatCompareMarkdown(validated), "utf8");
+  writeFileSync(
+    join(outDir, "compare.md"),
+    redactText(formatCompareMarkdown(validated)),
+    "utf8"
+  );
 
   return validated;
 }
