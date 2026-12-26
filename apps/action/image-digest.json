@@ -1,0 +1,7 @@
+{
+  "image": "ghcr.io/vitaltest-gh/vitaltest-runner",
+  "digest": "sha256:0f2fe3a04e54d6065ea67bf04a1dfdf334a12a73def663976c2d79abed11f6ab",
+  "version": "0.1.0",
+  "builtFromSha": "7d9125bfb909016b51686ca87c64c829199bc7bf",
+  "createdAt": "2026-12-26T20:45:47Z"
+}
