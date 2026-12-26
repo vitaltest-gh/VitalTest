@@ -1,0 +1,174 @@
+name: A/A Comparison Validation (Step 1.5)
+
+on:
+  workflow_dispatch:
+    inputs:
+      repeats:
+        description: "Number of repeated A/A comparisons per condition"
+        required: false
+        default: "20"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  aa-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (2026-07-20)
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (2026-11-03)
+        with:
+          version: "12.27.0"
+
+      - name: Set up Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (2026-12-02)
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Record runner environment
+        run: |
+          {
+            echo "### Runner environment"
+            echo '```text'
+            echo "uname -r: $(uname -r)"
+            echo "nproc: $(nproc)"
+            echo "CPU: $(grep -m1 'model name' /proc/cpuinfo || echo unknown)"
+            echo "docker: $(docker --version)"
+            echo "repeats: ${{ inputs.repeats }}"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check kernel modules (sch_netem, ifb)
+        run: |
+          set +e
+          sudo modprobe sch_netem
+          NETEM_RC=$?
+          sudo modprobe ifb numifbs=1
+          IFB_RC=$?
+          LSMOD_OUT="$(lsmod | grep -E 'netem|ifb')"
+          set -e
+
+          if [ "$NETEM_RC" -ne 0 ] || [ "$IFB_RC" -ne 0 ]; then
+            echo "ERROR: Required kernel module(s) unavailable (sch_netem=$NETEM_RC, ifb=$IFB_RC)." >&2
+            echo "> **ERROR:** sch_netem=$NETEM_RC, ifb=$IFB_RC unavailable on runner." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          {
+            echo "### Kernel modules"
+            echo '```text'
+            echo "modprobe sch_netem exit code: $NETEM_RC"
+            echo "modprobe ifb numifbs=1 exit code: $IFB_RC"
+            echo "$LSMOD_OUT"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Build Docker image and start fixture container
+        run: |
+          docker compose -f docker/docker-compose.yml build fixture
+          docker compose -f docker/docker-compose.yml up -d --wait fixture
+
+      - name: Run A/A comparisons (same flow on both sides)
+        run: |
+          set -euo pipefail
+          REPEATS="${{ inputs.repeats }}"
+          if ! [[ "$REPEATS" =~ ^[0-9]+$ ]] || [ "$REPEATS" -lt 1 ]; then
+            echo "Invalid repeats input: $REPEATS" >&2
+            exit 1
+          fi
+
+          IMAGE="vitaltest-runner:1.65.2"
+          NETWORK="docker_vitaltest"
+          OUT_ROOT="out/aa-test"
+          mkdir -p "$OUT_ROOT"
+          LOG_TSV="$OUT_ROOT/run-log.tsv"
+          printf "repeat\tcondition\texit_code\tduration_s\tstarted_at\n" > "$LOG_TSV"
+
+          BASE_TMP="$(mktemp)"
+          trap 'rm -f "$BASE_TMP"' EXIT
+          sed 's|http://localhost:4173|http://fixture:4173|g' fixtures/flows/basic-heavy-work.json > "$BASE_TMP"
+
+          CONDITIONS=("c1-rate-latency" "c4-loss-1")
+
+          for ((r = 1; r <= REPEATS; r += 1)); do
+            ROUND_T0="$(date +%s)"
+            REP_TAG="$(printf "rep-%02d" "$r")"
+            echo "=== [$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Repeat $r/$REPEATS ($REP_TAG) ==="
+
+            for cond in "${CONDITIONS[@]}"; do
+              PRESET_REL="fixtures/presets/flake/$cond.json"
+              PRESET_ABS="$PWD/$PRESET_REL"
+              LIMITS="$(node -e 'const fs=require("node:fs"); const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); console.log(p.device.memoryMb+" "+p.device.cpus);' "$PRESET_ABS")"
+              MEM_MB="${LIMITS%% *}"
+              CPUS="${LIMITS##* }"
+
+              RUN_OUT="$PWD/$OUT_ROOT/$cond/$REP_TAG"
+              mkdir -p "$RUN_OUT"
+              STARTED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+              T0="$(date +%s)"
+
+              set +e
+              docker run --rm --init --ipc=host \
+                --memory "${MEM_MB}m" \
+                --cpus "$CPUS" \
+                --cap-add=NET_ADMIN \
+                --network "$NETWORK" \
+                -v "$RUN_OUT:/app/out" \
+                -v "$PRESET_ABS:/tmp/vitaltest-preset/$cond.json:ro" \
+                -v "$BASE_TMP:/tmp/vitaltest-base.json:ro" \
+                -v "$BASE_TMP:/tmp/vitaltest-head.json:ro" \
+                "$IMAGE" compare \
+                  --base /tmp/vitaltest-base.json \
+                  --head /tmp/vitaltest-head.json \
+                  --preset-file "/tmp/vitaltest-preset/$cond.json" \
+                  --pairs 3 \
+                  --shaping netem \
+                  --out /app/out > "$RUN_OUT/runner.log" 2>&1
+              RC=$?
+              set -e
+
+              DUR="$(( $(date +%s) - T0 ))"
+              echo "$RC" > "$RUN_OUT/exit-code.txt"
+              printf "%d\t%s\t%d\t%d\t%s\n" "$r" "$cond" "$RC" "$DUR" "$STARTED_AT" >> "$LOG_TSV"
+              echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Finished cond=$cond $REP_TAG exit=$RC duration=${DUR}s"
+            done
+
+            if [ "$r" -eq 1 ]; then
+              ROUND_SEC="$(( $(date +%s) - ROUND_T0 ))"
+              EST_SEC="$(( ROUND_SEC * REPEATS ))"
+              EST_MIN="$(( (EST_SEC + 59) / 60 ))"
+              echo "=== Round 1 duration: ${ROUND_SEC}s -> estimated total for $REPEATS repeat(s): ${EST_SEC}s (~${EST_MIN} min) ==="
+            fi
+          done
+
+      - name: Stop fixture container
+        if: always()
+        run: docker compose -f docker/docker-compose.yml down
+
+      - name: Summarize A/A results
+        if: always()
+        run: |
+          if [ -d out/aa-test ]; then
+            packages/runner/node_modules/.bin/tsx scripts/summarize-compare.ts --mode aa --dir out/aa-test | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No out/aa-test directory found." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload out/aa-test artifact (including invalid HARs)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (2026-10-07)
+        with:
+          name: aa-test-out
+          path: out/aa-test/
+          if-no-files-found: warn
+          retention-days: 14
