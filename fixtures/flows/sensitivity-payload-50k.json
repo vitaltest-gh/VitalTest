@@ -1,0 +1,9 @@
+{
+  "name": "sensitivity-payload-50k",
+  "steps": [
+    { "type": "goto", "url": "http://localhost:4173/?weight=heavy&cpu=work5&regress=payload-50k" },
+    { "type": "fill", "selector": "#search", "value": "shoes" },
+    { "type": "click", "selector": "#search-btn", "measure": "search" },
+    { "type": "click", "selector": ".add-to-cart", "measure": "add-to-cart" }
+  ]
+}

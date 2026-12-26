@@ -1,0 +1,9 @@
+{
+  "name": "sensitivity-click-5",
+  "steps": [
+    { "type": "goto", "url": "http://localhost:4173/?weight=heavy&cpu=work5&regress=click-5" },
+    { "type": "fill", "selector": "#search", "value": "shoes" },
+    { "type": "click", "selector": "#search-btn", "measure": "search" },
+    { "type": "click", "selector": ".add-to-cart", "measure": "add-to-cart" }
+  ]
+}

@@ -30,6 +30,32 @@ const CPU_WORK5_ITERATIONS_PER_TASK = 2_600_000;
 const REGRESS_PAYLOAD_EXTRA_ROWS = 114;
 const REGRESS_CLICK_ITERATIONS = 1_550_000;
 
+// Step 1.5b graded regressions (existing payload/task/click above stay unchanged):
+// - payload-100k: +57 BMP rows (600 * 3 * 57 = +102,600 B = +100.2 KiB) on IMG#hero-img.
+// - payload-50k:  +29 BMP rows (600 * 3 * 29 = +52,200 B  = +51.0 KiB) on IMG#hero-img.
+// - task-half:    +1 extra fixed-work task at half size (1,300,000 iters; ~25.0 ms unthrottled on this VM).
+// - click-10:     fixed ~10.1 ms unthrottled loop in add-to-cart (650,000 iters, calibrated in Chromium on VM).
+// - click-5:      fixed ~5.3 ms unthrottled loop in add-to-cart (320,000 iters, calibrated in Chromium on VM).
+const REGRESS_PAYLOAD_100K_EXTRA_ROWS = 57;
+const REGRESS_PAYLOAD_50K_EXTRA_ROWS = 29;
+const REGRESS_TASK_HALF_ITERATIONS = CPU_WORK5_ITERATIONS_PER_TASK / 2;
+const REGRESS_CLICK_10_ITERATIONS = 650_000;
+const REGRESS_CLICK_5_ITERATIONS = 320_000;
+
+function getPayloadExtraRows(regressMode) {
+  if (regressMode === "payload") return REGRESS_PAYLOAD_EXTRA_ROWS;
+  if (regressMode === "payload-100k") return REGRESS_PAYLOAD_100K_EXTRA_ROWS;
+  if (regressMode === "payload-50k") return REGRESS_PAYLOAD_50K_EXTRA_ROWS;
+  return 0;
+}
+
+function getClickIterations(regressMode) {
+  if (regressMode === "click") return REGRESS_CLICK_ITERATIONS;
+  if (regressMode === "click-10") return REGRESS_CLICK_10_ITERATIONS;
+  if (regressMode === "click-5") return REGRESS_CLICK_5_ITERATIONS;
+  return 0;
+}
+
 function mulberry32(seed) {
   let state = seed >>> 0;
   return () => {
@@ -93,12 +119,24 @@ function getProbeAsset() {
 }
 
 function getHeroBmp(weight, regressMode = null) {
-  const isPayloadRegress = weight === "heavy" && regressMode === "payload";
-  const cacheKey = isPayloadRegress ? `${weight}:regress-payload` : weight;
+  const extraRows = weight === "heavy" ? getPayloadExtraRows(regressMode) : 0;
+  const isPayloadRegress = extraRows > 0;
+  const cacheKey = isPayloadRegress ? `${weight}:regress-${regressMode}` : weight;
   if (!bmpCache.has(cacheKey)) {
     const cfg = WEIGHT_CONFIG[weight];
-    const seed = weight === "light" ? 101 : weight === "medium" ? 202 : isPayloadRegress ? 505 : 303;
-    const height = isPayloadRegress ? cfg.height + REGRESS_PAYLOAD_EXTRA_ROWS : cfg.height;
+    const seed =
+      weight === "light"
+        ? 101
+        : weight === "medium"
+          ? 202
+          : regressMode === "payload"
+            ? 505
+            : regressMode === "payload-100k"
+              ? 606
+              : regressMode === "payload-50k"
+                ? 707
+                : 303;
+    const height = cfg.height + extraRows;
     bmpCache.set(cacheKey, buildDeterministicBmp(cfg.width, height, seed));
   }
   return bmpCache.get(cacheKey);
@@ -119,7 +157,16 @@ function parseCpuMode(raw) {
 }
 
 function parseRegressMode(raw) {
-  if (raw === "payload" || raw === "task" || raw === "click") {
+  if (
+    raw === "payload" ||
+    raw === "payload-100k" ||
+    raw === "payload-50k" ||
+    raw === "task" ||
+    raw === "task-half" ||
+    raw === "click" ||
+    raw === "click-10" ||
+    raw === "click-5"
+  ) {
     return raw;
   }
   return null;
@@ -127,22 +174,26 @@ function parseRegressMode(raw) {
 
 function renderHtml(weight, delayMs, cpuMode, regressMode = null) {
   const cfg = WEIGHT_CONFIG[weight];
+  const extraTaskIters =
+    cpuMode === "work5" && regressMode === "task"
+      ? CPU_WORK5_ITERATIONS_PER_TASK
+      : cpuMode === "work5" && regressMode === "task-half"
+        ? REGRESS_TASK_HALF_ITERATIONS
+        : 0;
+  const totalWork5Tasks =
+    cpuMode === "work5" ? CPU_WORK5_TASKS + (extraTaskIters > 0 ? 1 : 0) : 0;
   const baseLabel =
     cpuMode === "work"
       ? `${cfg.label} | cpu=work (${CPU_WORK_ITERATIONS} fixed iterations)`
       : cpuMode === "work5"
-        ? `${cfg.label} | cpu=work5 (${CPU_WORK5_TASKS + (regressMode === "task" ? 1 : 0)}x${CPU_WORK5_ITERATIONS_PER_TASK} fixed iterations)`
+        ? `${cfg.label} | cpu=work5 (${totalWork5Tasks} tasks, base=${CPU_WORK5_ITERATIONS_PER_TASK}${extraTaskIters > 0 ? `, extra=${extraTaskIters}` : ""})`
         : cfg.label;
   const profileLabel = regressMode ? `${baseLabel} | regress=${regressMode}` : baseLabel;
   const heroSrc =
-    regressMode === "payload"
-      ? `/assets/hero.bmp?weight=${weight}&regress=payload`
+    getPayloadExtraRows(regressMode) > 0
+      ? `/assets/hero.bmp?weight=${weight}&regress=${regressMode}`
       : `/assets/hero.bmp?weight=${weight}`;
-  const work5Tasks =
-    cpuMode === "work5"
-      ? CPU_WORK5_TASKS + (regressMode === "task" ? 1 : 0)
-      : 0;
-  const clickWorkIterations = regressMode === "click" ? REGRESS_CLICK_ITERATIONS : 0;
+  const clickWorkIterations = getClickIterations(regressMode);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -180,8 +231,9 @@ function renderHtml(weight, delayMs, cpuMode, regressMode = null) {
     (function () {
       const busyLoopMs = ${cpuMode ? 0 : cfg.busyLoopMs};
       const cpuWorkIterations = ${cpuMode === "work" ? CPU_WORK_ITERATIONS : 0};
-      const cpuWork5Tasks = ${work5Tasks};
+      const cpuWork5Tasks = ${totalWork5Tasks};
       const cpuWork5ItersPerTask = ${cpuMode === "work5" ? CPU_WORK5_ITERATIONS_PER_TASK : 0};
+      const cpuWork5ExtraTaskIters = ${extraTaskIters};
       const clickWorkIterations = ${clickWorkIterations};
       const defaultDelayMs = ${delayMs};
 
@@ -219,8 +271,12 @@ function renderHtml(weight, delayMs, cpuMode, regressMode = null) {
         let acc = 0;
         let completed = 0;
         const runChunk = () => {
+          const iters =
+            cpuWork5ExtraTaskIters > 0 && completed === cpuWork5Tasks - 1
+              ? cpuWork5ExtraTaskIters
+              : cpuWork5ItersPerTask;
           const start = performance.now();
-          for (let i = 0; i < cpuWork5ItersPerTask; i += 1) {
+          for (let i = 0; i < iters; i += 1) {
             acc = (acc + Math.sqrt(acc + i + completed + 1)) % 100000;
           }
           durations.push(performance.now() - start);
