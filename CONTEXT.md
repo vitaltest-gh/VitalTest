@@ -189,13 +189,21 @@ Two clean GitHub-hosted runner runs verified `sch_netem` + `ifb`, Docker + `tc n
 
 **1.4 — DONE (study complete; findings recorded below): flakiness harness + sensitivity study (`1.4b`)**
 `scripts/flake-run.sh`, `scripts/flake-analyze.ts`, `scripts/flake-compare.ts`, `scripts/sensitivity-run.sh`, and `scripts/sensitivity-analyze.ts` with GitHub Actions workflows. Decisions and evidence recorded from the studies:
-- **Stored baselines from another job cannot give verdicts for CPU-bound metrics:** TBT was `805 ms` on a `Xeon 6973P-C` and `1208 ms` on an `EPYC 9V74` for the same code (a `1.5x` shift; probe baselines `62.75 ms` vs `85.8 ms`).
+- **Stored baselines from another job cannot give verdicts for CPU-bound metrics:** TBT median differs across three hosts (`805 ms` on `Xeon 6973P-C`, `1208 ms` on `EPYC 9V74`, and `1518 ms` on a third runner host) for the same code (probe baselines `62.75 ms` vs `85.8 ms` on the first two).
 - **Same-job paired measurement:** Therefore `BASE` and `HEAD` are measured in the **same job**, alternating in ABBA order.
-- **Preset verdict tiers:** Loss-free presets (rate+latency, optional jitter) are verdict-capable; `0.5–1%` loss presets are verdict-capable only with **confirm-on-flag**; `3%` loss presets are **resilience-only** (range shown, no verdict).
-- **Study limits:** Local deterministic fixture (best case); cross-job evidence is from `2` hardware samples (`Xeon 6973P-C` and `EPYC 9V74`).
+- **Sensitivity study evidence (`AMD EPYC 7763`, `10` base vs `10` variant runs):**
+  - `+200 KB` payload moved LCP `+14.4%` and transferred KB `+19.4%`, detected `100%` at a `10%` threshold and `0%` at `20%`, with `0%` base false alarms.
+  - `+1` fixed-work task moved TBT `+18.5%`, detected `100%` at `10%` and `25%` at `20%`.
+  - At `1%` packet loss, the same LCP base-vs-base false-alarm rate was `18.9%` at `10%` and `8.9%` at `50%`, while bytes, TBT, and click base false alarms were `0%`.
+- **Preset verdict tiers:** Loss-free presets (rate+latency, optional jitter) are verdict-capable; `0.5–1%` loss presets keep LCP/FCP verdict-capable ONLY via **confirm-on-flag**; `3%` loss presets are **resilience-only** (range shown, no verdict).
+- **Validation status:** Per-metric thresholds in `compareConfig.ts` were chosen from this sensitivity data, so they are **NOT yet validated** (pending `aa-test.yml` and `ab-test.yml`).
+- **Study limits:** Local deterministic fixture (best case); cross-job evidence is from `3` hardware samples.
 
-**1.5 — CURRENT: paired comparison engine (`vitaltest compare`)**
-CLI `vitaltest compare --base <url|flow> --head <url|flow> --preset|--preset-file <p> [--pairs 3] [--out dir] [--shaping auto|netem|cdp|none]` with ABBA scheduling, per-side warmup and CPU-throttle retry, initial-guess verdict rules in `compareConfig.ts`, confirm-on-flag (`+3` extra pairs), loss-regime gating (`loss-free` / `low` / `resilience`), `compare.json` + `compare.md`, and manual `aa-test.yml` / `ab-test.yml` validation workflows.
+**1.5 — DONE (engine built; thresholds unvalidated): paired comparison engine (`vitaltest compare`)**
+CLI `vitaltest compare --base <url|flow> --head <url|flow> --preset|--preset-file <p> [--pairs 3] [--out dir] [--shaping auto|netem|cdp|none]` with ABBA scheduling, per-side warmup and CPU-throttle retry, confirm-on-flag (`+3` extra pairs), loss-regime gating (`loss-free` / `low` / `resilience`), `compare.json` + `compare.md`, and manual `aa-test.yml` / `ab-test.yml` validation workflows.
+
+**1.5b — CURRENT: per-metric thresholds and graded regressions**
+Replaces the single `20%` relative threshold with a per-metric `{ relThreshold, absFloor, regimes }` rule table (`totalTransferredKb` `5% / 5 KB`; `lcpMs`/`fcpMs` `10% / 50 ms`, `confirmRequired` under low loss; `tbtMs` `10% / 50 ms`, throttle-verified passes only; `clickToPaintMs.*` `20% / 10 ms`; `jsHeapPeakMb` informational), adds graded fixture variants (`payload-100k`, `payload-50k`, `task-half`, `click-5`, `click-10`), updates `aa-test.yml` and `ab-test.yml` summaries (`variants` input, minimum-detectable table, per-metric A/A FP rate, median `head/base` effective CPU slowdown ratio). Thresholds are chosen from the EPYC 7763 study and are **NOT yet validated**.
 
 **1.6 — filmstrip**
 Screencast frames via CDP, select the frame at or before each of 1/3/5/7/9s (screencast only emits on visual change), stitch with ffmpeg into one compressed image.
@@ -208,4 +216,4 @@ A developer can point the CLI at a real multi-step flow, get trustworthy median 
 
 ## 9. Current focus
 
-**Step 1.3 DONE (network shaping only). Step 1.3b DONE (VM-specific instability confirmed; per-pass safeguard active). Step 1.3c DONE (two clean GitHub runner runs verified netem + teardown + CPU verification). Step 1.4/1.4b studies complete (same-job ABBA paired design locked). Current: Step 1.5 (paired comparison engine `vitaltest compare`).** Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone". Next after Step 1.5: Step 1.6 (filmstrip).
+**Step 1.3 DONE (network shaping only). Step 1.3b DONE (VM-specific instability confirmed; per-pass safeguard active). Step 1.3c DONE (two clean GitHub runner runs verified netem + teardown + CPU verification). Step 1.4/1.4b studies complete. Step 1.5 engine built. Current: Step 1.5b (per-metric thresholds + graded regressions; thresholds NOT yet validated).** Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone". Next after Step 1.5b: Step 1.6 (filmstrip).
