@@ -208,8 +208,12 @@ Replaces the single `20%` relative threshold with a per-metric `{ relThreshold, 
 - **A/B on `Xeon 6973P-C` (`10` comparisons per cell):** detected `click` `+79.5 ms` and `+20.4 ms` `10/10` but `+1.6 ms` `0/10`; `payload` `+422 ms` LCP `10/10`, `+208 ms` and `+108 ms` LCP `0/10` (bytes caught the `+100 KB` payload `10/10` and missed `+51 KB` at `4.9%` vs a `5%` threshold); `+1` task TBT `9/10`, `half-task` `0/10`.
 - **Thresholds were NOT retuned on this data.**
 
-**1.5c — CURRENT: trust fix, long-task informational metrics, and real-page A/A workflow**
+**1.5c — DONE (code built; first real-page A/A exposed HAR bug below): trust fix, long-task informational metrics, and real-page A/A workflow**
 Fixes `compare` so any insufficient valid passes (round 1 or confirm round) forces EVERY verdict metric to `INCONCLUSIVE` (never `UNCHANGED`), records informational `longTaskCount` and `longTaskTotalMs` (excluding probe windows) next to `tbtMs` in `compare.md`, adds `--max-parallel 1` politeness guard + `documentStatus` / `requestCount` capture, and adds manual `.github/workflows/realpage-aa.yml` (authorized sites only).
+- **Real-page A/A finding (`https://www.demoblaze.com/`, `EPYC 9V45`):** failed `10/10` on the first pass because HAR reconciliation threw on one entry, `blob:https://www.demoblaze.com/<id>` (`resourceType` `script`, `status` `-1`, `_transferSize` `-1`, `headersSize` `-1`, `bodySize` `-1`), which has no sizes; the other `29` entries sum to `2214.19 KB`, matching CDP's `2214.19 KB` exactly. `24%` of that page's bytes are one HLS media segment (`status` `206`).
+
+**1.5d — CURRENT: real-page robustness**
+Scheme-aware non-throwing HAR reconciliation (`OK` / `OK_WITH_UNMEASURED` / `MISMATCH`, skipping `blob:`/`data:`/`about:`/`file:`/`chrome-extension:`, counting unmeasured network entries, suppressing only `totalTransferredKb` to `NO_VERDICT` on `MISMATCH`), `compare-error.json` / `run-error.json` evidence preservation, workflow abort after 2 consecutive identical failures, `settleReason` / `settleMs` / in-flight request logging, and live demoblaze.com VM evidence.
 
 **1.6 — filmstrip**
 Screencast frames via CDP, select the frame at or before each of 1/3/5/7/9s (screencast only emits on visual change), stitch with ffmpeg into one compressed image.
@@ -222,4 +226,4 @@ A developer can point the CLI at a real multi-step flow, get trustworthy median 
 
 ## 9. Current focus
 
-**Step 1.3 DONE (network shaping only). Step 1.3b DONE (VM-specific instability confirmed; per-pass safeguard active). Step 1.3c DONE (two clean GitHub runner runs verified netem + teardown + CPU verification). Step 1.4/1.4b studies complete. Step 1.5 engine built. Step 1.5b validation runs recorded (thresholds NOT retuned). Current: Step 1.5c (trust fix, long-task informational metrics, real-page A/A workflow).** Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone". Next after Step 1.5c: Step 1.6 (filmstrip).
+**Step 1.3 DONE (network shaping only). Step 1.3b DONE (VM-specific instability confirmed; per-pass safeguard active). Step 1.3c DONE (two clean GitHub runner runs verified netem + teardown + CPU verification). Step 1.4/1.4b studies complete. Step 1.5 engine built. Step 1.5b validation runs recorded (thresholds NOT retuned). Step 1.5c real-page A/A exposed blob: HAR bug. Current: Step 1.5d (real-page robustness).** Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone". Next after Step 1.5d: Step 1.6 (filmstrip).
