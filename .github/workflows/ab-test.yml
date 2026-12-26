@@ -130,10 +130,14 @@ jobs:
             sed 's|http://localhost:4173|http://fixture:4173|g' "fixtures/flows/sensitivity-$v.json" > "$TMP_DIR/$v.json"
           done
 
+          CONSEC_FAILS=0
+          LAST_ERR=""
+          ABORTED="0"
+
           run_pair() {
             local r="$1" cond="$2" variant="$3" rep_tag="$4"
             local preset_abs="$PWD/fixtures/presets/flake/$cond.json"
-            local limits mem_mb cpus run_out started_at t0 rc dur
+            local limits mem_mb cpus run_out started_at t0 rc dur err_line
             limits="$(node -e 'const fs=require("node:fs"); const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); console.log(p.device.memoryMb+" "+p.device.cpus);' "$preset_abs")"
             mem_mb="${limits%% *}"
             cpus="${limits##* }"
@@ -167,6 +171,36 @@ jobs:
             echo "$rc" > "$run_out/exit-code.txt"
             printf "%d\t%s\t%s\t%d\t%d\t%s\n" "$r" "$cond" "$variant" "$rc" "$dur" "$started_at" >> "$LOG_TSV"
             echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Finished cond=$cond variant=$variant $rep_tag exit=$rc duration=${dur}s"
+
+            if [ "$rc" -ne 0 ]; then
+              err_line="$(node -e '
+                const fs=require("node:fs");
+                const p=process.argv[1];
+                if (fs.existsSync(p)) {
+                  try { const j=JSON.parse(fs.readFileSync(p,"utf8")); if (j.message) { console.log(String(j.message).split(/\r?\n/)[0].trim()); process.exit(0); } } catch {}
+                }
+                const log=process.argv[2];
+                if (fs.existsSync(log)) {
+                  const lines=fs.readFileSync(log,"utf8").split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+                  const err=lines.find(s=>s.startsWith("Error:")) || lines[lines.length-1] || "unknown error";
+                  console.log(err);
+                } else { console.log("unknown error"); }
+              ' "$run_out/compare-error.json" "$run_out/runner.log")"
+              if [ "$err_line" = "$LAST_ERR" ]; then
+                CONSEC_FAILS="$((CONSEC_FAILS + 1))"
+              else
+                LAST_ERR="$err_line"
+                CONSEC_FAILS=1
+              fi
+              if [ "$CONSEC_FAILS" -ge 2 ]; then
+                echo "ABORTING: 2 consecutive failed repeats with identical error: $err_line" | tee "$OUT_ROOT/abort-error.txt" >&2
+                ABORTED="1"
+                return 1
+              fi
+            else
+              CONSEC_FAILS=0
+              LAST_ERR=""
+            fi
           }
 
           for ((r = 1; r <= REPEATS; r += 1)); do
@@ -175,10 +209,14 @@ jobs:
             echo "=== [$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Repeat $r/$REPEATS ($REP_TAG) ==="
 
             for v in "${C1_VARIANTS[@]}"; do
-              run_pair "$r" "c1-rate-latency" "$v" "$REP_TAG"
+              if ! run_pair "$r" "c1-rate-latency" "$v" "$REP_TAG"; then
+                break 2
+              fi
             done
             for v in "${C4_VARIANTS[@]}"; do
-              run_pair "$r" "c4-loss-1" "$v" "$REP_TAG"
+              if ! run_pair "$r" "c4-loss-1" "$v" "$REP_TAG"; then
+                break 2
+              fi
             done
 
             if [ "$r" -eq 1 ]; then
@@ -189,6 +227,10 @@ jobs:
             fi
           done
 
+          if [ "$ABORTED" -eq 1 ]; then
+            exit 1
+          fi
+
       - name: Stop fixture container
         if: always()
         run: docker compose -f docker/docker-compose.yml down
@@ -196,6 +238,14 @@ jobs:
       - name: Summarize A/B results
         if: always()
         run: |
+          if [ -f out/ab-test/abort-error.txt ]; then
+            {
+              echo "> **ABORTED:** $(cat out/ab-test/abort-error.txt)"
+              echo ""
+            } > /tmp/ab-test-summary.md
+            cat "$GITHUB_STEP_SUMMARY" >> /tmp/ab-test-summary.md 2>/dev/null || true
+            mv /tmp/ab-test-summary.md "$GITHUB_STEP_SUMMARY"
+          fi
           if [ -d out/ab-test ]; then
             packages/runner/node_modules/.bin/tsx scripts/summarize-compare.ts --mode ab --dir out/ab-test | tee -a "$GITHUB_STEP_SUMMARY"
           else

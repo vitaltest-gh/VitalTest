@@ -99,6 +99,9 @@ jobs:
           sed 's|http://localhost:4173|http://fixture:4173|g' fixtures/flows/basic-heavy-work.json > "$BASE_TMP"
 
           CONDITIONS=("c1-rate-latency" "c4-loss-1")
+          CONSEC_FAILS=0
+          LAST_ERR=""
+          ABORTED="0"
 
           for ((r = 1; r <= REPEATS; r += 1)); do
             ROUND_T0="$(date +%s)"
@@ -141,6 +144,36 @@ jobs:
               echo "$RC" > "$RUN_OUT/exit-code.txt"
               printf "%d\t%s\t%d\t%d\t%s\n" "$r" "$cond" "$RC" "$DUR" "$STARTED_AT" >> "$LOG_TSV"
               echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Finished cond=$cond $REP_TAG exit=$RC duration=${DUR}s"
+
+              if [ "$RC" -ne 0 ]; then
+                ERR_LINE="$(node -e '
+                  const fs=require("node:fs");
+                  const p=process.argv[1];
+                  if (fs.existsSync(p)) {
+                    try { const j=JSON.parse(fs.readFileSync(p,"utf8")); if (j.message) { console.log(String(j.message).split(/\r?\n/)[0].trim()); process.exit(0); } } catch {}
+                  }
+                  const log=process.argv[2];
+                  if (fs.existsSync(log)) {
+                    const lines=fs.readFileSync(log,"utf8").split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+                    const err=lines.find(s=>s.startsWith("Error:")) || lines[lines.length-1] || "unknown error";
+                    console.log(err);
+                  } else { console.log("unknown error"); }
+                ' "$RUN_OUT/compare-error.json" "$RUN_OUT/runner.log")"
+                if [ "$ERR_LINE" = "$LAST_ERR" ]; then
+                  CONSEC_FAILS="$((CONSEC_FAILS + 1))"
+                else
+                  LAST_ERR="$ERR_LINE"
+                  CONSEC_FAILS=1
+                fi
+                if [ "$CONSEC_FAILS" -ge 2 ]; then
+                  echo "ABORTING: 2 consecutive failed repeats with identical error: $ERR_LINE" | tee "$OUT_ROOT/abort-error.txt" >&2
+                  ABORTED="1"
+                  break 2
+                fi
+              else
+                CONSEC_FAILS=0
+                LAST_ERR=""
+              fi
             done
 
             if [ "$r" -eq 1 ]; then
@@ -151,6 +184,10 @@ jobs:
             fi
           done
 
+          if [ "$ABORTED" -eq 1 ]; then
+            exit 1
+          fi
+
       - name: Stop fixture container
         if: always()
         run: docker compose -f docker/docker-compose.yml down
@@ -158,6 +195,14 @@ jobs:
       - name: Summarize A/A results
         if: always()
         run: |
+          if [ -f out/aa-test/abort-error.txt ]; then
+            {
+              echo "> **ABORTED:** $(cat out/aa-test/abort-error.txt)"
+              echo ""
+            } > /tmp/aa-test-summary.md
+            cat "$GITHUB_STEP_SUMMARY" >> /tmp/aa-test-summary.md 2>/dev/null || true
+            mv /tmp/aa-test-summary.md "$GITHUB_STEP_SUMMARY"
+          fi
           if [ -d out/aa-test ]; then
             packages/runner/node_modules/.bin/tsx scripts/summarize-compare.ts --mode aa --dir out/aa-test | tee -a "$GITHUB_STEP_SUMMARY"
           else

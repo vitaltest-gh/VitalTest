@@ -171,6 +171,10 @@ jobs:
             TARGET_ARG="$TARGET_URL"
           fi
 
+          CONSEC_FAILS=0
+          LAST_ERR=""
+          ABORTED="0"
+
           for ((r = 1; r <= REPEATS_INPUT; r += 1)); do
             REP_TAG="$(printf "rep-%02d" "$r")"
             RUN_OUT="$PWD/$OUT_ROOT/$REP_TAG"
@@ -203,14 +207,56 @@ jobs:
             printf "%d\t%d\t%d\t%s\n" "$r" "$RC" "$DUR" "$STARTED_AT" >> "$LOG_TSV"
             echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Finished $REP_TAG exit=$RC duration=${DUR}s"
 
+            if [ "$RC" -ne 0 ]; then
+              ERR_LINE="$(node -e '
+                const fs=require("node:fs");
+                const p=process.argv[1];
+                if (fs.existsSync(p)) {
+                  try { const j=JSON.parse(fs.readFileSync(p,"utf8")); if (j.message) { console.log(String(j.message).split(/\r?\n/)[0].trim()); process.exit(0); } } catch {}
+                }
+                const log=process.argv[2];
+                if (fs.existsSync(log)) {
+                  const lines=fs.readFileSync(log,"utf8").split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+                  const err=lines.find(s=>s.startsWith("Error:")) || lines[lines.length-1] || "unknown error";
+                  console.log(err);
+                } else { console.log("unknown error"); }
+              ' "$RUN_OUT/compare-error.json" "$RUN_OUT/runner.log")"
+              if [ "$ERR_LINE" = "$LAST_ERR" ]; then
+                CONSEC_FAILS="$((CONSEC_FAILS + 1))"
+              else
+                LAST_ERR="$ERR_LINE"
+                CONSEC_FAILS=1
+              fi
+              if [ "$CONSEC_FAILS" -ge 2 ]; then
+                echo "ABORTING: 2 consecutive failed repeats with identical error: $ERR_LINE" | tee "$OUT_ROOT/abort-error.txt" >&2
+                ABORTED="1"
+                break
+              fi
+            else
+              CONSEC_FAILS=0
+              LAST_ERR=""
+            fi
+
             if [ "$r" -lt "$REPEATS_INPUT" ]; then
               sleep 5
             fi
           done
 
+          if [ "$ABORTED" -eq 1 ]; then
+            exit 1
+          fi
+
       - name: Summarize real-page A/A results
         if: always()
         run: |
+          if [ -f out/realpage-aa/abort-error.txt ]; then
+            {
+              echo "> **ABORTED:** $(cat out/realpage-aa/abort-error.txt)"
+              echo ""
+            } > /tmp/realpage-aa-summary.md
+            cat "$GITHUB_STEP_SUMMARY" >> /tmp/realpage-aa-summary.md 2>/dev/null || true
+            mv /tmp/realpage-aa-summary.md "$GITHUB_STEP_SUMMARY"
+          fi
           if [ -d out/realpage-aa ]; then
             packages/runner/node_modules/.bin/tsx scripts/summarize-compare.ts --mode realpage-aa --dir out/realpage-aa | tee -a "$GITHUB_STEP_SUMMARY"
           else
