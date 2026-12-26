@@ -1,0 +1,1126 @@
+{
+  "schemaVersion": 1,
+  "timestamp": "2026-12-26T16:36:59.614Z",
+  "lossRegime": "loss-free",
+  "confirmOnFlagTriggered": true,
+  "confirmExtraPairsRun": 3,
+  "overallVerdict": "UNCONFIRMED (within noise)",
+  "inconclusiveReason": null,
+  "ruleParameters": {
+    "metrics": {
+      "totalTransferredKb": {
+        "tier": "verdict",
+        "unit": "KB",
+        "relThreshold": 0.05,
+        "absFloor": 5,
+        "regimes": {
+          "loss-free": "verdict",
+          "low": "verdict",
+          "resilience": "noVerdict"
+        }
+      },
+      "lcpMs": {
+        "tier": "verdict",
+        "unit": "ms",
+        "relThreshold": 0.1,
+        "absFloor": 50,
+        "regimes": {
+          "loss-free": "verdict",
+          "low": "confirmRequired",
+          "resilience": "noVerdict"
+        }
+      },
+      "fcpMs": {
+        "tier": "verdict",
+        "unit": "ms",
+        "relThreshold": 0.1,
+        "absFloor": 50,
+        "regimes": {
+          "loss-free": "verdict",
+          "low": "confirmRequired",
+          "resilience": "noVerdict"
+        }
+      },
+      "tbtMs": {
+        "tier": "cpu-gated",
+        "unit": "ms",
+        "relThreshold": 0.1,
+        "absFloor": 50,
+        "regimes": {
+          "loss-free": "verdict",
+          "low": "verdict",
+          "resilience": "noVerdict"
+        }
+      },
+      "longTaskCount": {
+        "tier": "informational",
+        "unit": "count",
+        "relThreshold": 0,
+        "absFloor": 0,
+        "regimes": {
+          "loss-free": "informational",
+          "low": "informational",
+          "resilience": "informational"
+        }
+      },
+      "longTaskTotalMs": {
+        "tier": "informational",
+        "unit": "ms",
+        "relThreshold": 0,
+        "absFloor": 0,
+        "regimes": {
+          "loss-free": "informational",
+          "low": "informational",
+          "resilience": "informational"
+        }
+      },
+      "jsHeapPeakMb": {
+        "tier": "informational",
+        "unit": "MB",
+        "relThreshold": 0.2,
+        "absFloor": 0.5,
+        "regimes": {
+          "loss-free": "informational",
+          "low": "informational",
+          "resilience": "informational"
+        }
+      }
+    },
+    "clickDefault": {
+      "tier": "verdict",
+      "unit": "ms",
+      "relThreshold": 0.2,
+      "absFloor": 10,
+      "regimes": {
+        "loss-free": "verdict",
+        "low": "verdict",
+        "resilience": "noVerdict"
+      }
+    },
+    "confirmExtraPairs": 3,
+    "maxConfirmExtraPairs": 3,
+    "lowLossMaxPct": 1,
+    "maxCpuThrottleRetriesPerSide": 5,
+    "separationAlpha": 0.05
+  },
+  "base": {
+    "flowName": "url:https://www.demoblaze.com/",
+    "stepCount": 1,
+    "requiredPairs": 6,
+    "validPassCount": 6,
+    "totalAttempts": 6,
+    "cpuThrottleRetryCount": 0,
+    "insufficientValidPasses": false,
+    "allCpuThrottleVerified": true
+  },
+  "head": {
+    "flowName": "url:https://www.demoblaze.com/",
+    "stepCount": 1,
+    "requiredPairs": 6,
+    "validPassCount": 6,
+    "totalAttempts": 6,
+    "cpuThrottleRetryCount": 0,
+    "insufficientValidPasses": false,
+    "allCpuThrottleVerified": true
+  },
+  "environment": {
+    "preset": {
+      "name": "c1-rate-latency",
+      "schemaVersion": 1,
+      "verified": false,
+      "source": "",
+      "origin": "custom",
+      "path": "/tmp/vitaltest-preset/c1-rate-latency.json"
+    },
+    "shapingMethod": "netem",
+    "shapingFallbackReason": null,
+    "appliedLimits": {
+      "memoryMb": 2048,
+      "cpus": 2,
+      "source": "cgroup-v2"
+    },
+    "notApplied": [],
+    "shapingProbe": {
+      "probeTarget": "www.demoblaze.com:443",
+      "downloadProbeUrl": "https://www.demoblaze.com/",
+      "baselineRttMs": 54.48,
+      "shapedRttMs": 325.17,
+      "expectedRttMs": 150,
+      "rttDeltaPct": 116.8,
+      "achievedDownloadKbps": 431.4,
+      "expectedDownloadKbps": 4087,
+      "downloadProbeBytes": 17232,
+      "warnings": [
+        "Shaping probe RTT (325.2 ms) differs from preset rttMs (150 ms) by 175.2 ms (116.8%, > max(25%, 10 ms) = 37.5 ms tolerance)."
+      ]
+    },
+    "versions": {
+      "node": "v24.24.0",
+      "playwright": "1.65.2",
+      "chromium": "159.0.8154.6"
+    },
+    "host": {
+      "platform": "linux",
+      "arch": "x64",
+      "osRelease": "7.0.0-1024-azure",
+      "cpuModel": "AMD EPYC 7763 64-Core Processor",
+      "cpuCores": 2,
+      "totalMemoryMb": 7932
+    },
+    "cpuBenchmark": {
+      "workload": "sha256-chain-50000-iterations",
+      "runsMs": [
+        81.463437,
+        106.74124800000004,
+        82.39748299999997,
+        101.37856299999999,
+        65.43957599999999
+      ],
+      "medianMs": 82.39748299999997
+    },
+    "heapSampleIntervalMs": 100
+  },
+  "metrics": [
+    {
+      "metric": "lcpMs",
+      "unit": "ms",
+      "tier": "verdict",
+      "regimePolicy": "verdict",
+      "confirmRequired": false,
+      "floor": 50,
+      "relativeThreshold": 0.1,
+      "baseMedian": 1472,
+      "headMedian": 1958,
+      "deltaAbs": 486,
+      "deltaPct": 33.02,
+      "baseSpread": {
+        "min": 1336,
+        "median": 1472,
+        "max": 2108,
+        "values": [
+          1528,
+          1892,
+          1372,
+          1416,
+          2108,
+          1336
+        ]
+      },
+      "headSpread": {
+        "min": 1324,
+        "median": 1958,
+        "max": 2116,
+        "values": [
+          1436,
+          2116,
+          1920,
+          1996,
+          1324,
+          2008
+        ]
+      },
+      "firstRoundVerdict": "REGRESSION",
+      "finalVerdict": "UNCONFIRMED (within noise)",
+      "reason": "Practical rule held (REGRESSION), but base vs head distributions were not separated (p=0.3939 >= alpha=0.05).",
+      "nBase": 6,
+      "nHead": 6,
+      "pValue": 0.393939,
+      "practicalFlag": true,
+      "separationFlag": false
+    },
+    {
+      "metric": "fcpMs",
+      "unit": "ms",
+      "tier": "verdict",
+      "regimePolicy": "verdict",
+      "confirmRequired": false,
+      "floor": 50,
+      "relativeThreshold": 0.1,
+      "baseMedian": 1204,
+      "headMedian": 1190,
+      "deltaAbs": -14,
+      "deltaPct": -1.16,
+      "baseSpread": {
+        "min": 1148,
+        "median": 1204,
+        "max": 1272,
+        "values": [
+          1272,
+          1168,
+          1148,
+          1204,
+          1224,
+          1204
+        ]
+      },
+      "headSpread": {
+        "min": 1116,
+        "median": 1190,
+        "max": 1272,
+        "values": [
+          1200,
+          1180,
+          1212,
+          1152,
+          1116,
+          1272
+        ]
+      },
+      "firstRoundVerdict": "UNCHANGED",
+      "finalVerdict": "UNCHANGED",
+      "reason": null
+    },
+    {
+      "metric": "tbtMs",
+      "unit": "ms",
+      "tier": "cpu-gated",
+      "regimePolicy": "verdict",
+      "confirmRequired": false,
+      "floor": 50,
+      "relativeThreshold": 0.1,
+      "baseMedian": 37,
+      "headMedian": 30,
+      "deltaAbs": -7,
+      "deltaPct": -18.92,
+      "baseSpread": {
+        "min": 18,
+        "median": 37,
+        "max": 72,
+        "values": [
+          38,
+          45,
+          36,
+          33,
+          18,
+          72
+        ]
+      },
+      "headSpread": {
+        "min": 18,
+        "median": 30,
+        "max": 49,
+        "values": [
+          18,
+          30,
+          30,
+          33,
+          27,
+          49
+        ]
+      },
+      "firstRoundVerdict": "UNCHANGED",
+      "finalVerdict": "UNCHANGED",
+      "reason": null
+    },
+    {
+      "metric": "longTaskCount",
+      "unit": "count",
+      "tier": "informational",
+      "regimePolicy": "informational",
+      "confirmRequired": false,
+      "floor": 0,
+      "relativeThreshold": 0,
+      "baseMedian": 3,
+      "headMedian": 2,
+      "deltaAbs": -1,
+      "deltaPct": -33.33,
+      "baseSpread": {
+        "min": 2,
+        "median": 3,
+        "max": 4,
+        "values": [
+          2,
+          3,
+          3,
+          3,
+          3,
+          4
+        ]
+      },
+      "headSpread": {
+        "min": 2,
+        "median": 2,
+        "max": 2,
+        "values": [
+          2,
+          2,
+          2,
+          2,
+          2,
+          2
+        ]
+      },
+      "firstRoundVerdict": "INFORMATIONAL",
+      "finalVerdict": "INFORMATIONAL",
+      "reason": "Informational metric only (never emits a verdict)."
+    },
+    {
+      "metric": "longTaskTotalMs",
+      "unit": "ms",
+      "tier": "informational",
+      "regimePolicy": "informational",
+      "confirmRequired": false,
+      "floor": 0,
+      "relativeThreshold": 0,
+      "baseMedian": 184.5,
+      "headMedian": 130,
+      "deltaAbs": -54.5,
+      "deltaPct": -29.54,
+      "baseSpread": {
+        "min": 138,
+        "median": 184.5,
+        "max": 272,
+        "values": [
+          138,
+          195,
+          186,
+          183,
+          168,
+          272
+        ]
+      },
+      "headSpread": {
+        "min": 118,
+        "median": 130,
+        "max": 149,
+        "values": [
+          118,
+          130,
+          130,
+          133,
+          127,
+          149
+        ]
+      },
+      "firstRoundVerdict": "INFORMATIONAL",
+      "finalVerdict": "INFORMATIONAL",
+      "reason": "Informational metric only (never emits a verdict)."
+    },
+    {
+      "metric": "totalTransferredKb",
+      "unit": "KB",
+      "tier": "verdict",
+      "regimePolicy": "verdict",
+      "confirmRequired": false,
+      "floor": 5,
+      "relativeThreshold": 0.05,
+      "baseMedian": 2226.9033203125,
+      "headMedian": 2220.5625,
+      "deltaAbs": -6.3408,
+      "deltaPct": -0.28,
+      "baseSpread": {
+        "min": 2226.734375,
+        "median": 2226.9033203125,
+        "max": 2230.3369140625,
+        "values": [
+          2230.3369140625,
+          2226.943359375,
+          2226.734375,
+          2226.787109375,
+          2230.130859375,
+          2226.86328125
+        ]
+      },
+      "headSpread": {
+        "min": 2214.1328125,
+        "median": 2220.5625,
+        "max": 2226.814453125,
+        "values": [
+          2214.1328125,
+          2214.17578125,
+          2226.7978515625,
+          2226.7978515625,
+          2226.814453125,
+          2214.3271484375
+        ]
+      },
+      "firstRoundVerdict": "UNCHANGED",
+      "finalVerdict": "UNCHANGED",
+      "reason": null
+    },
+    {
+      "metric": "jsHeapPeakMb",
+      "unit": "MB",
+      "tier": "informational",
+      "regimePolicy": "informational",
+      "confirmRequired": false,
+      "floor": 0.5,
+      "relativeThreshold": 0.2,
+      "baseMedian": 4.825893402099609,
+      "headMedian": 4.818714141845703,
+      "deltaAbs": -0.0072,
+      "deltaPct": -0.15,
+      "baseSpread": {
+        "min": 3.8562850952148438,
+        "median": 4.825893402099609,
+        "max": 4.848930358886719,
+        "values": [
+          4.848930358886719,
+          4.790050506591797,
+          4.843257904052734,
+          4.819683074951172,
+          3.8562850952148438,
+          4.832103729248047
+        ]
+      },
+      "headSpread": {
+        "min": 4.718360900878906,
+        "median": 4.818714141845703,
+        "max": 4.843761444091797,
+        "values": [
+          4.813423156738281,
+          4.718360900878906,
+          4.813396453857422,
+          4.830482482910156,
+          4.824005126953125,
+          4.843761444091797
+        ]
+      },
+      "firstRoundVerdict": "INFORMATIONAL",
+      "finalVerdict": "INFORMATIONAL",
+      "reason": "Informational metric only (never emits a verdict)."
+    }
+  ],
+  "passes": [
+    {
+      "pass": 1,
+      "attempt": 1,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1528,
+      "fcpMs": 1272,
+      "tbtMs": 38,
+      "longTaskCount": 2,
+      "longTaskTotalMs": 138,
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 4.848930358886719,
+      "heapSamples": 83,
+      "totalTransferredKb": 2230.3369140625,
+      "harTransferredKb": 2230.3369140625,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 2230.3369140625,
+        "harKb": 2230.3369140625,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {
+          "blob": 1
+        },
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 4986,
+      "ignoredInFlight": {
+        "blob": 1
+      },
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "requestCount": 31,
+      "harPath": "base-attempt-1.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 95.8,
+        "preMs": 415.90000000000873,
+        "postMs": 395,
+        "preEffectiveSlowdown": 4.34,
+        "postEffectiveSlowdown": 4.12,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "initial",
+      "slot": 1
+    },
+    {
+      "pass": 2,
+      "attempt": 1,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1436,
+      "fcpMs": 1200,
+      "tbtMs": 18,
+      "longTaskCount": 2,
+      "longTaskTotalMs": 118,
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 4.813423156738281,
+      "heapSamples": 85,
+      "totalTransferredKb": 2214.1328125,
+      "harTransferredKb": 2214.1328125,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 2214.1328125,
+        "harKb": 2214.1328125,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {
+          "blob": 1
+        },
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 5224,
+      "ignoredInFlight": {
+        "blob": 1
+      },
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "requestCount": 31,
+      "harPath": "head-attempt-1.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 95.8,
+        "preMs": 410.1000000000058,
+        "postMs": 411.8999999999942,
+        "preEffectiveSlowdown": 4.28,
+        "postEffectiveSlowdown": 4.3,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "initial",
+      "slot": 1
+    },
+    {
+      "pass": 3,
+      "attempt": 2,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 2116,
+      "fcpMs": 1180,
+      "tbtMs": 30,
+      "longTaskCount": 2,
+      "longTaskTotalMs": 130,
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 4.718360900878906,
+      "heapSamples": 86,
+      "totalTransferredKb": 2214.17578125,
+      "harTransferredKb": 2214.17578125,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 2214.17578125,
+        "harKb": 2214.17578125,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {
+          "blob": 1
+        },
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 5427,
+      "ignoredInFlight": {
+        "blob": 1
+      },
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "requestCount": 31,
+      "harPath": "head-attempt-2.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 95.9,
+        "preMs": 406.20000000001164,
+        "postMs": 409.20000000001164,
+        "preEffectiveSlowdown": 4.24,
+        "postEffectiveSlowdown": 4.27,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "initial",
+      "slot": 2
+    },
+    {
+      "pass": 4,
+      "attempt": 2,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1892,
+      "fcpMs": 1168,
+      "tbtMs": 45,
+      "longTaskCount": 3,
+      "longTaskTotalMs": 195,
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 4.790050506591797,
+      "heapSamples": 81,
+      "totalTransferredKb": 2226.943359375,
+      "harTransferredKb": 2226.943359375,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 2226.943359375,
+        "harKb": 2226.943359375,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {
+          "blob": 1
+        },
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 4942,
+      "ignoredInFlight": {
+        "blob": 1
+      },
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "requestCount": 31,
+      "harPath": "base-attempt-2.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 96.2,
+        "preMs": 412.8999999999942,
+        "postMs": 401.0999999999767,
+        "preEffectiveSlowdown": 4.29,
+        "postEffectiveSlowdown": 4.17,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "initial",
+      "slot": 2
+    },
+    {
+      "pass": 5,
+      "attempt": 3,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1372,
+      "fcpMs": 1148,
+      "tbtMs": 36,
+      "longTaskCount": 3,
+      "longTaskTotalMs": 186,
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 4.843257904052734,
+      "heapSamples": 81,
+      "totalTransferredKb": 2226.734375,
+      "harTransferredKb": 2226.734375,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 2226.734375,
+        "harKb": 2226.734375,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {
+          "blob": 1
+        },
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 4913,
+      "ignoredInFlight": {
+        "blob": 1
+      },
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "requestCount": 31,
+      "harPath": "base-attempt-3.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 95.9,
+        "preMs": 422.70000000001164,
+        "postMs": 395.79999999998836,
+        "preEffectiveSlowdown": 4.41,
+        "postEffectiveSlowdown": 4.13,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "initial",
+      "slot": 3
+    },
+    {
+      "pass": 6,
+      "attempt": 3,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1920,
+      "fcpMs": 1212,
+      "tbtMs": 30,
+      "longTaskCount": 2,
+      "longTaskTotalMs": 130,
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 4.813396453857422,
+      "heapSamples": 83,
+      "totalTransferredKb": 2226.7978515625,
+      "harTransferredKb": 2226.7978515625,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 2226.7978515625,
+        "harKb": 2226.7978515625,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {
+          "blob": 1
+        },
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 5068,
+      "ignoredInFlight": {
+        "blob": 1
+      },
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "requestCount": 31,
+      "harPath": "head-attempt-3.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 95.7,
+        "preMs": 412.20000000001164,
+        "postMs": 406.8999999999942,
+        "preEffectiveSlowdown": 4.31,
+        "postEffectiveSlowdown": 4.25,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "initial",
+      "slot": 3
+    },
+    {
+      "pass": 7,
+      "attempt": 4,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1996,
+      "fcpMs": 1152,
+      "tbtMs": 33,
+      "longTaskCount": 2,
+      "longTaskTotalMs": 133,
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 4.830482482910156,
+      "heapSamples": 85,
+      "totalTransferredKb": 2226.7978515625,
+      "harTransferredKb": 2226.7978515625,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 2226.7978515625,
+        "harKb": 2226.7978515625,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {
+          "blob": 1
+        },
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 5256,
+      "ignoredInFlight": {
+        "blob": 1
+      },
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "requestCount": 31,
+      "harPath": "head-attempt-4.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 95.7,
+        "preMs": 415.79999999998836,
+        "postMs": 412.20000000001164,
+        "preEffectiveSlowdown": 4.34,
+        "postEffectiveSlowdown": 4.31,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "confirm",
+      "slot": 4
+    },
+    {
+      "pass": 8,
+      "attempt": 4,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1416,
+      "fcpMs": 1204,
+      "tbtMs": 33,
+      "longTaskCount": 3,
+      "longTaskTotalMs": 183,
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 4.819683074951172,
+      "heapSamples": 84,
+      "totalTransferredKb": 2226.787109375,
+      "harTransferredKb": 2226.787109375,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 2226.787109375,
+        "harKb": 2226.787109375,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {
+          "blob": 1
+        },
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 5141,
+      "ignoredInFlight": {
+        "blob": 1
+      },
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "requestCount": 31,
+      "harPath": "base-attempt-4.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 95.5,
+        "preMs": 419,
+        "postMs": 407.3999999999942,
+        "preEffectiveSlowdown": 4.39,
+        "postEffectiveSlowdown": 4.27,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "confirm",
+      "slot": 4
+    },
+    {
+      "pass": 9,
+      "attempt": 5,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 2108,
+      "fcpMs": 1224,
+      "tbtMs": 18,
+      "longTaskCount": 3,
+      "longTaskTotalMs": 168,
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 3.8562850952148438,
+      "heapSamples": 84,
+      "totalTransferredKb": 2230.130859375,
+      "harTransferredKb": 2230.130859375,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 2230.130859375,
+        "harKb": 2230.130859375,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {
+          "blob": 1
+        },
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 5177,
+      "ignoredInFlight": {
+        "blob": 1
+      },
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "requestCount": 31,
+      "harPath": "base-attempt-5.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 95.5,
+        "preMs": 415.5,
+        "postMs": 387.30000000001746,
+        "preEffectiveSlowdown": 4.35,
+        "postEffectiveSlowdown": 4.06,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "confirm",
+      "slot": 5
+    },
+    {
+      "pass": 10,
+      "attempt": 5,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1324,
+      "fcpMs": 1116,
+      "tbtMs": 27,
+      "longTaskCount": 2,
+      "longTaskTotalMs": 127,
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 4.824005126953125,
+      "heapSamples": 80,
+      "totalTransferredKb": 2226.814453125,
+      "harTransferredKb": 2226.814453125,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 2226.814453125,
+        "harKb": 2226.814453125,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {
+          "blob": 1
+        },
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 4874,
+      "ignoredInFlight": {
+        "blob": 1
+      },
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "requestCount": 31,
+      "harPath": "head-attempt-5.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 95.6,
+        "preMs": 418.70000000001164,
+        "postMs": 400.8999999999942,
+        "preEffectiveSlowdown": 4.38,
+        "postEffectiveSlowdown": 4.19,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "confirm",
+      "slot": 5
+    },
+    {
+      "pass": 11,
+      "attempt": 6,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 2008,
+      "fcpMs": 1272,
+      "tbtMs": 49,
+      "longTaskCount": 2,
+      "longTaskTotalMs": 149,
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 4.843761444091797,
+      "heapSamples": 85,
+      "totalTransferredKb": 2214.3271484375,
+      "harTransferredKb": 2214.3271484375,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 2214.3271484375,
+        "harKb": 2214.3271484375,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {
+          "blob": 1
+        },
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 5134,
+      "ignoredInFlight": {
+        "blob": 1
+      },
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "requestCount": 31,
+      "harPath": "head-attempt-6.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 95.7,
+        "preMs": 389.70000000001164,
+        "postMs": 401.6000000000058,
+        "preEffectiveSlowdown": 4.07,
+        "postEffectiveSlowdown": 4.2,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "confirm",
+      "slot": 6
+    },
+    {
+      "pass": 12,
+      "attempt": 6,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1336,
+      "fcpMs": 1204,
+      "tbtMs": 72,
+      "longTaskCount": 4,
+      "longTaskTotalMs": 272,
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 4.832103729248047,
+      "heapSamples": 84,
+      "totalTransferredKb": 2226.86328125,
+      "harTransferredKb": 2226.86328125,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 2226.86328125,
+        "harKb": 2226.86328125,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {
+          "blob": 1
+        },
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 5149,
+      "ignoredInFlight": {
+        "blob": 1
+      },
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "requestCount": 31,
+      "harPath": "base-attempt-6.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 95.5,
+        "preMs": 419.1000000000058,
+        "postMs": 368.20000000001164,
+        "preEffectiveSlowdown": 4.39,
+        "postEffectiveSlowdown": 3.86,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "confirm",
+      "slot": 6
+    }
+  ],
+  "warnings": [
+    "Preset \"c1-rate-latency\" uses unverified placeholder values (provenance.verified=false).",
+    "Shaping probe RTT (325.2 ms) differs from preset rttMs (150 ms) by 175.2 ms (116.8%, > max(25%, 10 ms) = 37.5 ms tolerance)."
+  ]
+}

@@ -1,0 +1,627 @@
+{
+  "schemaVersion": 1,
+  "timestamp": "2026-12-26T08:41:04.856Z",
+  "lossRegime": "loss-free",
+  "confirmOnFlagTriggered": false,
+  "confirmExtraPairsRun": 0,
+  "overallVerdict": "UNCHANGED",
+  "inconclusiveReason": null,
+  "ruleParameters": {
+    "metrics": {
+      "totalTransferredKb": {
+        "tier": "verdict",
+        "unit": "KB",
+        "relThreshold": 0.05,
+        "absFloor": 5,
+        "regimes": {
+          "loss-free": "verdict",
+          "low": "verdict",
+          "resilience": "noVerdict"
+        }
+      },
+      "lcpMs": {
+        "tier": "verdict",
+        "unit": "ms",
+        "relThreshold": 0.1,
+        "absFloor": 50,
+        "regimes": {
+          "loss-free": "verdict",
+          "low": "confirmRequired",
+          "resilience": "noVerdict"
+        }
+      },
+      "fcpMs": {
+        "tier": "verdict",
+        "unit": "ms",
+        "relThreshold": 0.1,
+        "absFloor": 50,
+        "regimes": {
+          "loss-free": "verdict",
+          "low": "confirmRequired",
+          "resilience": "noVerdict"
+        }
+      },
+      "tbtMs": {
+        "tier": "cpu-gated",
+        "unit": "ms",
+        "relThreshold": 0.1,
+        "absFloor": 50,
+        "regimes": {
+          "loss-free": "verdict",
+          "low": "verdict",
+          "resilience": "noVerdict"
+        }
+      },
+      "jsHeapPeakMb": {
+        "tier": "informational",
+        "unit": "MB",
+        "relThreshold": 0.2,
+        "absFloor": 0.5,
+        "regimes": {
+          "loss-free": "informational",
+          "low": "informational",
+          "resilience": "informational"
+        }
+      }
+    },
+    "clickDefault": {
+      "tier": "verdict",
+      "unit": "ms",
+      "relThreshold": 0.2,
+      "absFloor": 10,
+      "regimes": {
+        "loss-free": "verdict",
+        "low": "verdict",
+        "resilience": "noVerdict"
+      }
+    },
+    "confirmExtraPairs": 3,
+    "maxConfirmExtraPairs": 3,
+    "lowLossMaxPct": 1,
+    "maxCpuThrottleRetriesPerSide": 5
+  },
+  "base": {
+    "flowName": "search-and-add-to-cart-heavy-work",
+    "stepCount": 4,
+    "requiredPairs": 3,
+    "validPassCount": 3,
+    "totalAttempts": 3,
+    "cpuThrottleRetryCount": 0,
+    "insufficientValidPasses": false,
+    "allCpuThrottleVerified": true
+  },
+  "head": {
+    "flowName": "search-and-add-to-cart-heavy-work",
+    "stepCount": 4,
+    "requiredPairs": 3,
+    "validPassCount": 3,
+    "totalAttempts": 3,
+    "cpuThrottleRetryCount": 0,
+    "insufficientValidPasses": false,
+    "allCpuThrottleVerified": true
+  },
+  "environment": {
+    "preset": {
+      "name": "c1-rate-latency",
+      "schemaVersion": 1,
+      "verified": false,
+      "source": "",
+      "origin": "custom",
+      "path": "/tmp/vitaltest-preset/c1-rate-latency.json"
+    },
+    "shapingMethod": "netem",
+    "shapingFallbackReason": null,
+    "appliedLimits": {
+      "memoryMb": 2048,
+      "cpus": 2,
+      "source": "cgroup-v2"
+    },
+    "notApplied": [],
+    "shapingProbe": {
+      "probeTarget": "fixture:4173",
+      "downloadProbeUrl": "http://fixture:4173/assets/probe.bin",
+      "baselineRttMs": 1.95,
+      "shapedRttMs": 152.28,
+      "expectedRttMs": 150,
+      "rttDeltaPct": 1.5,
+      "achievedDownloadKbps": 3567.8,
+      "expectedDownloadKbps": 4087,
+      "downloadProbeBytes": 3145728,
+      "warnings": []
+    },
+    "versions": {
+      "node": "v24.24.0",
+      "playwright": "1.65.2",
+      "chromium": "159.0.8154.6"
+    },
+    "host": {
+      "platform": "linux",
+      "arch": "x64",
+      "osRelease": "7.0.0-1024-azure",
+      "cpuModel": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "cpuCores": 2,
+      "totalMemoryMb": 7931
+    },
+    "cpuBenchmark": {
+      "workload": "sha256-chain-50000-iterations",
+      "runsMs": [
+        72.93724200000008,
+        87.02804400000002,
+        59.131707000000006,
+        99.80757199999994,
+        53.239410999999905
+      ],
+      "medianMs": 72.93724200000008
+    },
+    "heapSampleIntervalMs": 100
+  },
+  "metrics": [
+    {
+      "metric": "lcpMs",
+      "unit": "ms",
+      "tier": "verdict",
+      "regimePolicy": "verdict",
+      "confirmRequired": false,
+      "floor": 50,
+      "relativeThreshold": 0.1,
+      "baseMedian": 2936,
+      "headMedian": 2916,
+      "deltaAbs": -20,
+      "deltaPct": -0.68,
+      "baseSpread": {
+        "min": 2920,
+        "median": 2936,
+        "max": 2956,
+        "values": [
+          2956,
+          2920,
+          2936
+        ]
+      },
+      "headSpread": {
+        "min": 2916,
+        "median": 2916,
+        "max": 2940,
+        "values": [
+          2940,
+          2916,
+          2916
+        ]
+      },
+      "firstRoundVerdict": "UNCHANGED",
+      "finalVerdict": "UNCHANGED",
+      "reason": null
+    },
+    {
+      "metric": "fcpMs",
+      "unit": "ms",
+      "tier": "verdict",
+      "regimePolicy": "verdict",
+      "confirmRequired": false,
+      "floor": 50,
+      "relativeThreshold": 0.1,
+      "baseMedian": 408,
+      "headMedian": 376,
+      "deltaAbs": -32,
+      "deltaPct": -7.84,
+      "baseSpread": {
+        "min": 376,
+        "median": 408,
+        "max": 432,
+        "values": [
+          432,
+          376,
+          408
+        ]
+      },
+      "headSpread": {
+        "min": 368,
+        "median": 376,
+        "max": 424,
+        "values": [
+          424,
+          376,
+          368
+        ]
+      },
+      "firstRoundVerdict": "UNCHANGED",
+      "finalVerdict": "UNCHANGED",
+      "reason": null
+    },
+    {
+      "metric": "tbtMs",
+      "unit": "ms",
+      "tier": "cpu-gated",
+      "regimePolicy": "verdict",
+      "confirmRequired": false,
+      "floor": 50,
+      "relativeThreshold": 0.1,
+      "baseMedian": 1182,
+      "headMedian": 1182,
+      "deltaAbs": 0,
+      "deltaPct": 0,
+      "baseSpread": {
+        "min": 1182,
+        "median": 1182,
+        "max": 1436,
+        "values": [
+          1436,
+          1182,
+          1182
+        ]
+      },
+      "headSpread": {
+        "min": 1147,
+        "median": 1182,
+        "max": 1325,
+        "values": [
+          1325,
+          1147,
+          1182
+        ]
+      },
+      "firstRoundVerdict": "UNCHANGED",
+      "finalVerdict": "UNCHANGED",
+      "reason": null
+    },
+    {
+      "metric": "totalTransferredKb",
+      "unit": "KB",
+      "tier": "verdict",
+      "regimePolicy": "verdict",
+      "confirmRequired": false,
+      "floor": 5,
+      "relativeThreshold": 0.05,
+      "baseMedian": 1033.462890625,
+      "headMedian": 1033.462890625,
+      "deltaAbs": 0,
+      "deltaPct": 0,
+      "baseSpread": {
+        "min": 1033.462890625,
+        "median": 1033.462890625,
+        "max": 1033.462890625,
+        "values": [
+          1033.462890625,
+          1033.462890625,
+          1033.462890625
+        ]
+      },
+      "headSpread": {
+        "min": 1033.462890625,
+        "median": 1033.462890625,
+        "max": 1033.462890625,
+        "values": [
+          1033.462890625,
+          1033.462890625,
+          1033.462890625
+        ]
+      },
+      "firstRoundVerdict": "UNCHANGED",
+      "finalVerdict": "UNCHANGED",
+      "reason": null
+    },
+    {
+      "metric": "jsHeapPeakMb",
+      "unit": "MB",
+      "tier": "informational",
+      "regimePolicy": "informational",
+      "confirmRequired": false,
+      "floor": 0.5,
+      "relativeThreshold": 0.2,
+      "baseMedian": 2.2506256103515625,
+      "headMedian": 2.2578392028808594,
+      "deltaAbs": 0.0072,
+      "deltaPct": 0.32,
+      "baseSpread": {
+        "min": 2.2395858764648438,
+        "median": 2.2506256103515625,
+        "max": 2.262615203857422,
+        "values": [
+          2.2395858764648438,
+          2.262615203857422,
+          2.2506256103515625
+        ]
+      },
+      "headSpread": {
+        "min": 2.2214317321777344,
+        "median": 2.2578392028808594,
+        "max": 2.270214080810547,
+        "values": [
+          2.2214317321777344,
+          2.270214080810547,
+          2.2578392028808594
+        ]
+      },
+      "firstRoundVerdict": "INFORMATIONAL",
+      "finalVerdict": "INFORMATIONAL",
+      "reason": "Informational metric only (never emits a verdict)."
+    },
+    {
+      "metric": "clickToPaintMs.add-to-cart",
+      "unit": "ms",
+      "tier": "verdict",
+      "regimePolicy": "verdict",
+      "confirmRequired": false,
+      "floor": 10,
+      "relativeThreshold": 0.2,
+      "baseMedian": 23.70000000001164,
+      "headMedian": 24.599999999976717,
+      "deltaAbs": 0.9,
+      "deltaPct": 3.8,
+      "baseSpread": {
+        "min": 23.5,
+        "median": 23.70000000001164,
+        "max": 25.79999999998836,
+        "values": [
+          23.70000000001164,
+          25.79999999998836,
+          23.5
+        ]
+      },
+      "headSpread": {
+        "min": 14.400000000023283,
+        "median": 24.599999999976717,
+        "max": 26.300000000046566,
+        "values": [
+          26.300000000046566,
+          24.599999999976717,
+          14.400000000023283
+        ]
+      },
+      "firstRoundVerdict": "UNCHANGED",
+      "finalVerdict": "UNCHANGED",
+      "reason": null
+    },
+    {
+      "metric": "clickToPaintMs.search",
+      "unit": "ms",
+      "tier": "verdict",
+      "regimePolicy": "verdict",
+      "confirmRequired": false,
+      "floor": 10,
+      "relativeThreshold": 0.2,
+      "baseMedian": 326.29999999998836,
+      "headMedian": 327.9000000000233,
+      "deltaAbs": 1.6,
+      "deltaPct": 0.49,
+      "baseSpread": {
+        "min": 320.5,
+        "median": 326.29999999998836,
+        "max": 329.5,
+        "values": [
+          329.5,
+          326.29999999998836,
+          320.5
+        ]
+      },
+      "headSpread": {
+        "min": 321.0999999999767,
+        "median": 327.9000000000233,
+        "max": 337.9000000000233,
+        "values": [
+          327.9000000000233,
+          321.0999999999767,
+          337.9000000000233
+        ]
+      },
+      "firstRoundVerdict": "UNCHANGED",
+      "finalVerdict": "UNCHANGED",
+      "reason": null
+    }
+  ],
+  "passes": [
+    {
+      "pass": 1,
+      "attempt": 1,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 2956,
+      "fcpMs": 432,
+      "tbtMs": 1436,
+      "longTaskCount": 5,
+      "clickToPaintMs": {
+        "search": 329.5,
+        "add-to-cart": 23.70000000001164
+      },
+      "jsHeapPeakMb": 2.2395858764648438,
+      "heapSamples": 41,
+      "totalTransferredKb": 1033.462890625,
+      "harTransferredKb": 1033.462890625,
+      "harPath": "base-attempt-1.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 89.2,
+        "preMs": 351.0999999999767,
+        "postMs": 389.29999999998836,
+        "preEffectiveSlowdown": 3.94,
+        "postEffectiveSlowdown": 4.36,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "initial",
+      "slot": 1
+    },
+    {
+      "pass": 2,
+      "attempt": 1,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 2940,
+      "fcpMs": 424,
+      "tbtMs": 1325,
+      "longTaskCount": 5,
+      "clickToPaintMs": {
+        "search": 327.9000000000233,
+        "add-to-cart": 26.300000000046566
+      },
+      "jsHeapPeakMb": 2.2214317321777344,
+      "heapSamples": 41,
+      "totalTransferredKb": 1033.462890625,
+      "harTransferredKb": 1033.462890625,
+      "harPath": "head-attempt-1.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 87.9,
+        "preMs": 394.20000000001164,
+        "postMs": 354.29999999998836,
+        "preEffectiveSlowdown": 4.48,
+        "postEffectiveSlowdown": 4.03,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "initial",
+      "slot": 1
+    },
+    {
+      "pass": 3,
+      "attempt": 2,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 2916,
+      "fcpMs": 376,
+      "tbtMs": 1147,
+      "longTaskCount": 5,
+      "clickToPaintMs": {
+        "search": 321.0999999999767,
+        "add-to-cart": 24.599999999976717
+      },
+      "jsHeapPeakMb": 2.270214080810547,
+      "heapSamples": 40,
+      "totalTransferredKb": 1033.462890625,
+      "harTransferredKb": 1033.462890625,
+      "harPath": "head-attempt-2.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 85.1,
+        "preMs": 384.9000000000233,
+        "postMs": 354,
+        "preEffectiveSlowdown": 4.52,
+        "postEffectiveSlowdown": 4.16,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "initial",
+      "slot": 2
+    },
+    {
+      "pass": 4,
+      "attempt": 2,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 2920,
+      "fcpMs": 376,
+      "tbtMs": 1182,
+      "longTaskCount": 5,
+      "clickToPaintMs": {
+        "search": 326.29999999998836,
+        "add-to-cart": 25.79999999998836
+      },
+      "jsHeapPeakMb": 2.262615203857422,
+      "heapSamples": 40,
+      "totalTransferredKb": 1033.462890625,
+      "harTransferredKb": 1033.462890625,
+      "harPath": "base-attempt-2.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 85.1,
+        "preMs": 357.4000000000233,
+        "postMs": 354.79999999998836,
+        "preEffectiveSlowdown": 4.2,
+        "postEffectiveSlowdown": 4.17,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "initial",
+      "slot": 2
+    },
+    {
+      "pass": 5,
+      "attempt": 3,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 2936,
+      "fcpMs": 408,
+      "tbtMs": 1182,
+      "longTaskCount": 5,
+      "clickToPaintMs": {
+        "search": 320.5,
+        "add-to-cart": 23.5
+      },
+      "jsHeapPeakMb": 2.2506256103515625,
+      "heapSamples": 40,
+      "totalTransferredKb": 1033.462890625,
+      "harTransferredKb": 1033.462890625,
+      "harPath": "base-attempt-3.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 84.8,
+        "preMs": 355.79999999998836,
+        "postMs": 353.9000000000233,
+        "preEffectiveSlowdown": 4.2,
+        "postEffectiveSlowdown": 4.17,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "initial",
+      "slot": 3
+    },
+    {
+      "pass": 6,
+      "attempt": 3,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 2916,
+      "fcpMs": 368,
+      "tbtMs": 1182,
+      "longTaskCount": 5,
+      "clickToPaintMs": {
+        "search": 337.9000000000233,
+        "add-to-cart": 14.400000000023283
+      },
+      "jsHeapPeakMb": 2.2578392028808594,
+      "heapSamples": 41,
+      "totalTransferredKb": 1033.462890625,
+      "harTransferredKb": 1033.462890625,
+      "harPath": "head-attempt-3.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 85.1,
+        "preMs": 359.4000000000233,
+        "postMs": 354.5,
+        "preEffectiveSlowdown": 4.22,
+        "postEffectiveSlowdown": 4.17,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "initial",
+      "slot": 3
+    }
+  ],
+  "warnings": [
+    "Preset \"c1-rate-latency\" uses unverified placeholder values (provenance.verified=false)."
+  ]
+}
