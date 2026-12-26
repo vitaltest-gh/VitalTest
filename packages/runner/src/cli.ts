@@ -82,7 +82,7 @@ program
           ? `${recon.status} cdp=${recon.cdpKb.toFixed(2)}KB har=${recon.harKb === null ? "null" : recon.harKb.toFixed(2) + "KB"} skipped=${JSON.stringify(recon.skipped)} unmeasured=${recon.unmeasuredCount}`
           : "n/a";
         console.log(
-          `  Attempt ${p.attempt}:  valid=${p.valid}, base=${fmt(ct.baselineMs, "ms")}, req=${ct.requestedRate}x, pre=${fmtRatio(ct.preEffectiveSlowdown)}, post=${fmtRatio(ct.postEffectiveSlowdown)}, verified=${ct.cpuThrottleVerified}, settle=${p.settleReason ?? "n/a"} (${p.settleMs ?? "n/a"} ms), lcp=${fmt(p.lcpMs, "ms")}, fcp=${fmt(p.fcpMs, "ms")}, recon=[${reconStr}]`
+          `  Attempt ${p.attempt}:  valid=${p.valid}, base=${fmt(ct.baselineMs, "ms")}, req=${ct.requestedRate}x, pre=${fmtRatio(ct.preEffectiveSlowdown)}, post=${fmtRatio(ct.postEffectiveSlowdown)}, verified=${ct.cpuThrottleVerified}, settle=${p.settleReason ?? "n/a"} (${p.settleMs ?? "n/a"} ms), ignored=${JSON.stringify(p.ignoredInFlight ?? {})}, lcp=${fmt(p.lcpMs, "ms")}, fcp=${fmt(p.fcpMs, "ms")}, recon=[${reconStr}]`
         );
       }
       console.log(`  LCP median:  ${fmt(results.metrics.lcpMs.median, "ms")}`);

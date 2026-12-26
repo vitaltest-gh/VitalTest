@@ -59,6 +59,7 @@ export const PassResultSchema = z.strictObject({
   transferReconciliation: TransferReconciliationSchema.nullable().optional(),
   settleReason: z.enum(["idle", "timeout"]).nullable().optional(),
   settleMs: z.number().min(0).nullable().optional(),
+  ignoredInFlight: z.record(z.string(), z.number().int().min(0)).optional(),
   inFlightRequests: z.array(z.string()).optional(),
   documentStatus: z.number().int().min(100).max(599).nullable().optional(),
   requestCount: z.number().int().min(0).optional(),

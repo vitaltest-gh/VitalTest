@@ -17,7 +17,8 @@ import {
   reconcileTransfer,
   startNodeMetricsCollector,
 } from "./collect/nodeMetrics.js";
-import { trackInFlightRequests, writeErrorArtifact } from "./errorArtifact.js";
+import { writeErrorArtifact } from "./errorArtifact.js";
+import { installNetworkTracker } from "./networkQuiet.js";
 import {
   CLICK_METRIC_RULE,
   COMPARE_CONFIRM_EXTRA_PAIRS,
@@ -398,22 +399,24 @@ export async function compareVitaltest(
       currentAttempt = 0;
       const context = await browser.newContext();
       const page = await context.newPage();
+      const warmupTracker = installNetworkTracker(page);
       const cdp = await context.newCDPSession(page);
 
       const shapingInfo = await applyActiveShaping(cdp);
       recordedShapingMethod = shapingInfo.shapingMethod;
       recordedNotApplied = shapingInfo.notApplied;
 
-      await executeFlowSteps(sideState[side].flow, page, false, {}, []);
       try {
-        await page.waitForLoadState("networkidle", {
-          timeout: SETTLE_TIMEOUT_MS,
+        await executeFlowSteps(sideState[side].flow, page, false, {}, []);
+        await warmupTracker.waitForNetworkQuiet({
+          quietMs: NETWORK_IDLE_MS,
+          timeoutMs: SETTLE_TIMEOUT_MS,
         });
-      } catch {
-        // Warmup is discarded; settle timeouts are only reported on measured passes.
+      } finally {
+        warmupTracker.detach();
+        await cdp.detach();
+        await context.close();
       }
-      await cdp.detach();
-      await context.close();
     }
 
     const runVerifiedSlot = async (
@@ -450,9 +453,10 @@ export async function compareVitaltest(
         let nodeCollector: Awaited<ReturnType<typeof startNodeMetricsCollector>> | null =
           null;
         let cdp: CDPSession | null = null;
-        let inFlightTracker: ReturnType<typeof trackInFlightRequests> | null = null;
+        let networkTracker: ReturnType<typeof installNetworkTracker> | null = null;
         let settleReason: "idle" | "timeout" | null = null;
         let settleMs: number | null = null;
+        let ignoredInFlight: Record<string, number> = {};
         let inFlightRequests: string[] = [];
 
         try {
@@ -461,7 +465,8 @@ export async function compareVitaltest(
           page.on("crash", () => {
             pageCrashed = true;
           });
-          inFlightTracker = trackInFlightRequests(page);
+          // Install BEFORE the first navigation and keep alive for the whole pass.
+          networkTracker = installNetworkTracker(page);
           cdp = await context.newCDPSession(page);
 
           const shapingInfo = await applyActiveShaping(cdp);
@@ -486,28 +491,25 @@ export async function compareVitaltest(
               : undefined
           );
 
-          const settleStart = Date.now();
-          try {
-            await page.waitForLoadState("networkidle", {
-              timeout: SETTLE_TIMEOUT_MS,
-            });
-            settleReason = "idle";
-            settleMs = Date.now() - settleStart;
-          } catch {
-            settleReason = "timeout";
-            settleMs = Date.now() - settleStart;
-            inFlightRequests = inFlightTracker.listInFlight();
+          const settle = await networkTracker.waitForNetworkQuiet({
+            quietMs: NETWORK_IDLE_MS,
+            timeoutMs: SETTLE_TIMEOUT_MS,
+          });
+          settleReason = settle.reason;
+          settleMs = settle.settleMs;
+          ignoredInFlight = settle.ignoredInFlight;
+          inFlightRequests = settle.inFlightUrls;
+          if (settle.reason === "timeout") {
             const inFlightLabel =
               inFlightRequests.length > 0
                 ? ` Still in flight: ${inFlightRequests.join(", ")}`
-                : " (no pending requests tracked)";
+                : " (no pending counted requests tracked)";
             passWarnings.push(
-              `Network did not become idle (${NETWORK_IDLE_MS}ms window) within ${SETTLE_TIMEOUT_MS}ms (settleReason=timeout, settleMs=${settleMs}).${inFlightLabel}`
+              `Network did not become quiet (${NETWORK_IDLE_MS}ms window) within ${SETTLE_TIMEOUT_MS}ms (settleReason=timeout, settleMs=${settleMs}).${inFlightLabel}`
             );
-          } finally {
-            inFlightTracker.detach();
-            inFlightTracker = null;
           }
+          networkTracker.detach();
+          networkTracker = null;
 
           await page.evaluate(
             () =>
@@ -588,6 +590,7 @@ export async function compareVitaltest(
             transferReconciliation,
             settleReason,
             settleMs,
+            ignoredInFlight,
             inFlightRequests,
             documentStatus: flowMeta.documentStatus,
             requestCount: nodeMetrics.requestCount,
@@ -608,9 +611,9 @@ export async function compareVitaltest(
           }
           return;
         } catch (passError) {
-          if (inFlightTracker) {
-            inFlightTracker.detach();
-            inFlightTracker = null;
+          if (networkTracker) {
+            networkTracker.detach();
+            networkTracker = null;
           }
           const oomSuspected = isOomSuspectedError(passError, pageCrashed);
           const rawMsg =
@@ -677,6 +680,7 @@ export async function compareVitaltest(
             transferReconciliation: null,
             settleReason,
             settleMs,
+            ignoredInFlight,
             inFlightRequests,
             documentStatus: null,
             requestCount: 0,

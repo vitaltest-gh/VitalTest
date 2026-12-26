@@ -25,7 +25,8 @@ import {
   startNodeMetricsCollector,
 } from "./collect/nodeMetrics.js";
 import { buildEnvironmentBlock } from "./env.js";
-import { trackInFlightRequests, writeErrorArtifact } from "./errorArtifact.js";
+import { writeErrorArtifact } from "./errorArtifact.js";
+import { installNetworkTracker } from "./networkQuiet.js";
 import type { Flow } from "./flow/schema.js";
 import { ResultsSchema, type PassResult, type Results } from "./results.schema.js";
 import {
@@ -55,7 +56,7 @@ import {
   type ShapingProbeResult,
 } from "./shaping/probe.js";
 
-/** Network idle quiet window before finishing a pass (matches Playwright networkidle). */
+/** Network quiet window before finishing a pass (ms). */
 export const NETWORK_IDLE_MS = 500;
 /** Hard cap for waiting for page settle after flow steps finish. */
 export const SETTLE_TIMEOUT_MS = 30_000;
@@ -361,22 +362,24 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
     for (let warmupIndex = 1; warmupIndex <= warmupPasses; warmupIndex += 1) {
       const context = await browser.newContext();
       const page = await context.newPage();
+      const warmupTracker = installNetworkTracker(page);
       const cdp = await context.newCDPSession(page);
 
       const shapingInfo = await applyActiveShaping(cdp);
       recordedShapingMethod = shapingInfo.shapingMethod;
       recordedNotApplied = shapingInfo.notApplied;
 
-      await executeFlowSteps(page, false, {}, []);
       try {
-        await page.waitForLoadState("networkidle", {
-          timeout: SETTLE_TIMEOUT_MS,
+        await executeFlowSteps(page, false, {}, []);
+        await warmupTracker.waitForNetworkQuiet({
+          quietMs: NETWORK_IDLE_MS,
+          timeoutMs: SETTLE_TIMEOUT_MS,
         });
-      } catch {
-        // Warmup is discarded; settle timeouts are only reported on measured passes.
+      } finally {
+        warmupTracker.detach();
+        await cdp.detach();
+        await context.close();
       }
-      await cdp.detach();
-      await context.close();
     }
 
     const maxAttempts = options.passes + (shouldVerifyCpuThrottle ? MAX_CPU_THROTTLE_RETRIES : 0);
@@ -414,9 +417,10 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
       let nodeCollector: Awaited<ReturnType<typeof startNodeMetricsCollector>> | null =
         null;
       let cdp: Awaited<ReturnType<typeof context.newCDPSession>> | null = null;
-      let inFlightTracker: ReturnType<typeof trackInFlightRequests> | null = null;
+      let networkTracker: ReturnType<typeof installNetworkTracker> | null = null;
       let settleReason: "idle" | "timeout" | null = null;
       let settleMs: number | null = null;
+      let ignoredInFlight: Record<string, number> = {};
       let inFlightRequests: string[] = [];
 
       try {
@@ -425,7 +429,8 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
         page.on("crash", () => {
           pageCrashed = true;
         });
-        inFlightTracker = trackInFlightRequests(page);
+        // Install BEFORE the first navigation and keep alive for the whole pass.
+        networkTracker = installNetworkTracker(page);
         cdp = await context.newCDPSession(page);
 
         const shapingInfo = await applyActiveShaping(cdp);
@@ -449,29 +454,26 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
             : undefined
         );
 
-        // Wait for network idle (500 ms window, capped at SETTLE_TIMEOUT_MS).
-        const settleStart = Date.now();
-        try {
-          await page.waitForLoadState("networkidle", {
-            timeout: SETTLE_TIMEOUT_MS,
-          });
-          settleReason = "idle";
-          settleMs = Date.now() - settleStart;
-        } catch {
-          settleReason = "timeout";
-          settleMs = Date.now() - settleStart;
-          inFlightRequests = inFlightTracker.listInFlight();
+        // Wait for counted http/https requests to stay quiet for NETWORK_IDLE_MS.
+        const settle = await networkTracker.waitForNetworkQuiet({
+          quietMs: NETWORK_IDLE_MS,
+          timeoutMs: SETTLE_TIMEOUT_MS,
+        });
+        settleReason = settle.reason;
+        settleMs = settle.settleMs;
+        ignoredInFlight = settle.ignoredInFlight;
+        inFlightRequests = settle.inFlightUrls;
+        if (settle.reason === "timeout") {
           const inFlightLabel =
             inFlightRequests.length > 0
               ? ` Still in flight: ${inFlightRequests.join(", ")}`
-              : " (no pending requests tracked)";
+              : " (no pending counted requests tracked)";
           passWarnings.push(
-            `Network did not become idle (${NETWORK_IDLE_MS}ms window) within ${SETTLE_TIMEOUT_MS}ms (settleReason=timeout, settleMs=${settleMs}).${inFlightLabel}`
+            `Network did not become quiet (${NETWORK_IDLE_MS}ms window) within ${SETTLE_TIMEOUT_MS}ms (settleReason=timeout, settleMs=${settleMs}).${inFlightLabel}`
           );
-        } finally {
-          inFlightTracker.detach();
-          inFlightTracker = null;
         }
+        networkTracker.detach();
+        networkTracker = null;
 
         // Allow one animation frame for buffered observer callbacks to flush.
         await page.evaluate(
@@ -554,6 +556,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           transferReconciliation,
           settleReason,
           settleMs,
+          ignoredInFlight,
           inFlightRequests,
           documentStatus: flowMeta.documentStatus,
           requestCount: nodeMetrics.requestCount,
@@ -564,9 +567,9 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           warnings: passWarnings,
         });
       } catch (passError) {
-        if (inFlightTracker) {
-          inFlightTracker.detach();
-          inFlightTracker = null;
+        if (networkTracker) {
+          networkTracker.detach();
+          networkTracker = null;
         }
         const oomSuspected = isOomSuspectedError(passError, pageCrashed);
         const rawMsg =
@@ -630,6 +633,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           transferReconciliation: null,
           settleReason,
           settleMs,
+          ignoredInFlight,
           inFlightRequests,
           documentStatus: null,
           requestCount: 0,
