@@ -72,6 +72,7 @@ export interface AaEntry {
   condition: string;
   repeat: string;
   result: CompareSummaryInput | null;
+  errorLine?: string | null;
 }
 
 export interface AbMetricSummary extends MetricVerdictCounts {
@@ -119,6 +120,7 @@ export interface AbEntry {
   variant: string;
   repeat: string;
   result: CompareSummaryInput | null;
+  errorLine?: string | null;
 }
 
 export const INTENDED_METRIC_BY_VARIANT: Record<string, string> = {
@@ -584,6 +586,20 @@ function tryReadCompareJson(path: string): CompareSummaryInput | null {
   }
 }
 
+export function tryReadFirstErrorLine(errorJsonPath: string): string | null {
+  if (!existsSync(errorJsonPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(errorJsonPath, "utf8")) as {
+      message?: unknown;
+    };
+    if (typeof parsed.message !== "string") return null;
+    const first = parsed.message.split(/\r?\n/)[0]?.trim() ?? "";
+    return first.length > 0 ? first : null;
+  } catch {
+    return null;
+  }
+}
+
 export function loadAaEntries(rootDir: string): AaEntry[] {
   if (!existsSync(rootDir)) return [];
   const entries: AaEntry[] = [];
@@ -592,10 +608,15 @@ export function loadAaEntries(rootDir: string): AaEntry[] {
     const condDir = join(rootDir, condEntry.name);
     for (const repEntry of readdirSync(condDir, { withFileTypes: true })) {
       if (!repEntry.isDirectory() || !repEntry.name.startsWith("rep-")) continue;
+      const repDir = join(condDir, repEntry.name);
+      const result = tryReadCompareJson(join(repDir, "compare.json"));
       entries.push({
         condition: condEntry.name,
         repeat: repEntry.name,
-        result: tryReadCompareJson(join(condDir, repEntry.name, "compare.json")),
+        result,
+        errorLine: result
+          ? null
+          : tryReadFirstErrorLine(join(repDir, "compare-error.json")),
       });
     }
   }
@@ -613,11 +634,16 @@ export function loadAbEntries(rootDir: string): AbEntry[] {
       const varDir = join(condDir, varEntry.name);
       for (const repEntry of readdirSync(varDir, { withFileTypes: true })) {
         if (!repEntry.isDirectory() || !repEntry.name.startsWith("rep-")) continue;
+        const repDir = join(varDir, repEntry.name);
+        const result = tryReadCompareJson(join(repDir, "compare.json"));
         entries.push({
           condition: condEntry.name,
           variant: varEntry.name,
           repeat: repEntry.name,
-          result: tryReadCompareJson(join(varDir, repEntry.name, "compare.json")),
+          result,
+          errorLine: result
+            ? null
+            : tryReadFirstErrorLine(join(repDir, "compare-error.json")),
         });
       }
     }
@@ -628,6 +654,7 @@ export function loadAbEntries(rootDir: string): AbEntry[] {
 export interface RealPageAaEntry {
   repeat: string;
   result: CompareSummaryInput | null;
+  errorLine?: string | null;
 }
 
 export interface RealPageAaMetricDeltaStats {
@@ -655,6 +682,7 @@ export interface RealPageAaRunRow {
   requestCount: number;
   firstRoundFlagMetrics: string[];
   finalFlagMetrics: string[];
+  errorLine: string | null;
 }
 
 export interface RealPageAaSummary {
@@ -726,6 +754,7 @@ export function summarizeRealPageAa(
         requestCount: 0,
         firstRoundFlagMetrics: [],
         finalFlagMetrics: [],
+        errorLine: entry.errorLine ?? null,
       });
       continue;
     }
@@ -765,6 +794,7 @@ export function summarizeRealPageAa(
       requestCount: runRequests,
       firstRoundFlagMetrics,
       finalFlagMetrics,
+      errorLine: null,
     });
 
     if (entry.result.overallVerdict === "INCONCLUSIVE") {
@@ -907,9 +937,9 @@ export function formatRealPageAaSummaryMarkdown(
   lines.push("### Per-run details");
   lines.push("");
   lines.push(
-    "| Repeat | Overall verdict | Base HTTP status | Head HTTP status | Base med KB | Head med KB | Bytes differed? | Requests | Flagged (1st → final) |"
+    "| Repeat | Overall verdict | Base HTTP status | Head HTTP status | Base med KB | Head med KB | Bytes differed? | Requests | Flagged (1st → final) | Error |"
   );
-  lines.push("|---|---|---|---|---:|---:|---|---:|---|");
+  lines.push("|---|---|---|---|---:|---:|---|---:|---|---|");
   for (const r of summary.runs) {
     const bKb = r.baseMedianKb === null ? "n/a" : r.baseMedianKb.toFixed(1);
     const hKb = r.headMedianKb === null ? "n/a" : r.headMedianKb.toFixed(1);
@@ -917,7 +947,7 @@ export function formatRealPageAaSummaryMarkdown(
       r.bytesDiffered === null ? "n/a" : r.bytesDiffered ? "yes" : "no";
     const flags = `${r.firstRoundFlagMetrics.join(",") || "none"} → ${r.finalFlagMetrics.join(",") || "none"}`;
     lines.push(
-      `| \`${escapeCell(r.repeat)}\` | \`${escapeCell(r.overallVerdict)}\` | ${escapeCell(r.baseStatuses)} | ${escapeCell(r.headStatuses)} | ${bKb} | ${hKb} | ${diffStr} | ${r.requestCount} | ${escapeCell(flags)} |`
+      `| \`${escapeCell(r.repeat)}\` | \`${escapeCell(r.overallVerdict)}\` | ${escapeCell(r.baseStatuses)} | ${escapeCell(r.headStatuses)} | ${bKb} | ${hKb} | ${diffStr} | ${r.requestCount} | ${escapeCell(flags)} | ${r.errorLine ? escapeCell(r.errorLine) : "-"} |`
     );
   }
   lines.push("");
@@ -929,9 +959,14 @@ export function loadRealPageAaEntries(rootDir: string): RealPageAaEntry[] {
   const entries: RealPageAaEntry[] = [];
   for (const repEntry of readdirSync(rootDir, { withFileTypes: true })) {
     if (!repEntry.isDirectory() || !repEntry.name.startsWith("rep-")) continue;
+    const repDir = join(rootDir, repEntry.name);
+    const result = tryReadCompareJson(join(repDir, "compare.json"));
     entries.push({
       repeat: repEntry.name,
-      result: tryReadCompareJson(join(rootDir, repEntry.name, "compare.json")),
+      result,
+      errorLine: result
+        ? null
+        : tryReadFirstErrorLine(join(repDir, "compare-error.json")),
     });
   }
   return entries;

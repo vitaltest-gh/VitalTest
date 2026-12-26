@@ -18,13 +18,14 @@ import {
   installInPageCollector,
 } from "./collect/inPage.js";
 import {
-  checkTransferReconciliation,
-  computeHarTransferredKb,
+  formatTransferReconciliationWarnings,
   HAR_RECONCILE_TOLERANCE_RATIO,
   HEAP_SAMPLE_INTERVAL_MS,
+  reconcileTransfer,
   startNodeMetricsCollector,
 } from "./collect/nodeMetrics.js";
 import { buildEnvironmentBlock } from "./env.js";
+import { trackInFlightRequests, writeErrorArtifact } from "./errorArtifact.js";
 import type { Flow } from "./flow/schema.js";
 import { ResultsSchema, type PassResult, type Results } from "./results.schema.js";
 import {
@@ -199,6 +200,8 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
   const passResults: PassResult[] = [];
   const clickLabels = new Set<string>();
   let cpuThrottleRetryCount = 0;
+  let phase = "init";
+  let currentAttempt: number | null = null;
   let recordedShapingMethod: ShapingMethod =
     effectiveMode === "netem"
       ? "netem"
@@ -209,6 +212,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
 
   try {
     if (effectiveMode === "netem") {
+      phase = "shaping";
       process.once("SIGINT", onSigint);
       process.once("SIGTERM", onSigterm);
       netemHandle = await applyNetemShaping(preset, {
@@ -219,6 +223,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
     }
 
     // Shaped (or unshaped for mode "none") TCP connect RTT + download throughput probe.
+    phase = "probe";
     if (probeTarget && firstGotoUrl) {
       const probeWarnings: string[] = [];
       let shapedRttMs: number | null = null;
@@ -352,6 +357,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
     };
 
     // Discarded warmup passes: warm browser process, fresh cold-cache context each pass.
+    phase = "warmup";
     for (let warmupIndex = 1; warmupIndex <= warmupPasses; warmupIndex += 1) {
       const context = await browser.newContext();
       const page = await context.newPage();
@@ -376,8 +382,10 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
     const maxAttempts = options.passes + (shouldVerifyCpuThrottle ? MAX_CPU_THROTTLE_RETRIES : 0);
     let validPassCount = 0;
     const invalidHarDir = join(outDir, "invalid");
+    phase = "measure";
 
     for (let passIndex = 1; validPassCount < options.passes && passIndex <= maxAttempts; passIndex += 1) {
+      currentAttempt = passIndex;
       if (passIndex > options.passes) {
         cpuThrottleRetryCount += 1;
       }
@@ -406,6 +414,10 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
       let nodeCollector: Awaited<ReturnType<typeof startNodeMetricsCollector>> | null =
         null;
       let cdp: Awaited<ReturnType<typeof context.newCDPSession>> | null = null;
+      let inFlightTracker: ReturnType<typeof trackInFlightRequests> | null = null;
+      let settleReason: "idle" | "timeout" | null = null;
+      let settleMs: number | null = null;
+      let inFlightRequests: string[] = [];
 
       try {
         await installInPageCollector(context);
@@ -413,6 +425,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
         page.on("crash", () => {
           pageCrashed = true;
         });
+        inFlightTracker = trackInFlightRequests(page);
         cdp = await context.newCDPSession(page);
 
         const shapingInfo = await applyActiveShaping(cdp);
@@ -437,14 +450,27 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
         );
 
         // Wait for network idle (500 ms window, capped at SETTLE_TIMEOUT_MS).
+        const settleStart = Date.now();
         try {
           await page.waitForLoadState("networkidle", {
             timeout: SETTLE_TIMEOUT_MS,
           });
+          settleReason = "idle";
+          settleMs = Date.now() - settleStart;
         } catch {
+          settleReason = "timeout";
+          settleMs = Date.now() - settleStart;
+          inFlightRequests = inFlightTracker.listInFlight();
+          const inFlightLabel =
+            inFlightRequests.length > 0
+              ? ` Still in flight: ${inFlightRequests.join(", ")}`
+              : " (no pending requests tracked)";
           passWarnings.push(
-            `Network did not become idle (${NETWORK_IDLE_MS}ms window) within ${SETTLE_TIMEOUT_MS}ms`
+            `Network did not become idle (${NETWORK_IDLE_MS}ms window) within ${SETTLE_TIMEOUT_MS}ms (settleReason=timeout, settleMs=${settleMs}).${inFlightLabel}`
           );
+        } finally {
+          inFlightTracker.detach();
+          inFlightTracker = null;
         }
 
         // Allow one animation frame for buffered observer callbacks to flush.
@@ -480,12 +506,19 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
         cdp = null;
         await context.close();
 
-        // HAR is flushed only after context.close(); fail loudly if unreadable or mismatched.
-        const harTransferredKb = computeHarTransferredKb(harPath);
-        checkTransferReconciliation(
+        // HAR is flushed only after context.close(); reconcile without throwing so
+        // real-page anomalies record MISMATCH and suppress only totalTransferredKb.
+        const transferReconciliation = reconcileTransfer(
           nodeMetrics.totalTransferredKb,
-          harTransferredKb,
+          harPath,
           HAR_RECONCILE_TOLERANCE_RATIO
+        );
+        const transferVerified = transferReconciliation.status !== "MISMATCH";
+        passWarnings.push(
+          ...formatTransferReconciliationWarnings(
+            transferReconciliation,
+            HAR_RECONCILE_TOLERANCE_RATIO
+          )
         );
 
         const isValid = cpuThrottle.cpuThrottleVerified;
@@ -516,7 +549,12 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           jsHeapPeakMb: nodeMetrics.jsHeapPeakMb,
           heapSamples: nodeMetrics.heapSamples,
           totalTransferredKb: nodeMetrics.totalTransferredKb,
-          harTransferredKb,
+          harTransferredKb: transferReconciliation.harKb,
+          transferVerified,
+          transferReconciliation,
+          settleReason,
+          settleMs,
+          inFlightRequests,
           documentStatus: flowMeta.documentStatus,
           requestCount: nodeMetrics.requestCount,
           harPath: recordedHarPath,
@@ -526,6 +564,10 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           warnings: passWarnings,
         });
       } catch (passError) {
+        if (inFlightTracker) {
+          inFlightTracker.detach();
+          inFlightTracker = null;
+        }
         const oomSuspected = isOomSuspectedError(passError, pageCrashed);
         const rawMsg =
           passError instanceof Error ? passError.message : String(passError);
@@ -584,6 +626,11 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           heapSamples: 0,
           totalTransferredKb: null,
           harTransferredKb: null,
+          transferVerified: false,
+          transferReconciliation: null,
+          settleReason,
+          settleMs,
+          inFlightRequests,
           documentStatus: null,
           requestCount: 0,
           harPath: recordedHarPath,
@@ -599,6 +646,14 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
         }
       }
     }
+  } catch (fatalError) {
+    writeErrorArtifact(outDir, "run-error.json", fatalError, {
+      phase,
+      side: null,
+      attempt: currentAttempt,
+      partialPasses: passResults,
+    });
+    throw fatalError;
   } finally {
     if (browser) {
       await browser.close();
@@ -609,6 +664,8 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
     process.removeListener("SIGINT", onSigint);
     process.removeListener("SIGTERM", onSigterm);
   }
+
+  phase = "finalize";
 
   const validPasses = passResults.filter(
     (p) => !p.oomSuspected && p.error === null && p.cpuThrottle.cpuThrottleVerified

@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CompareCliOptionsSchema } from "./cliOptions.js";
 import { summarizeLongTasks } from "./collect/longTasks.js";
@@ -17,6 +20,7 @@ import {
   formatAaSummaryMarkdown,
   formatAbSummaryMarkdown,
   formatRealPageAaSummaryMarkdown,
+  loadRealPageAaEntries,
   summarizeAa,
   summarizeAb,
   summarizeRealPageAa,
@@ -251,6 +255,33 @@ describe("evaluateMetricVerdict (per-metric rules & hand-computed edge cases)", 
         allCpuThrottleVerified: false,
       }).verdict
     ).toBe("NO_VERDICT");
+  });
+
+  it("suppresses only totalTransferredKb to NO_VERDICT on transfer MISMATCH while other metrics still verdict", () => {
+    const bytesRow = buildCompareMetricRow({
+      metric: "totalTransferredKb",
+      baseValues: [1000, 1000, 1000],
+      headValues: [1300, 1300, 1300],
+      lossRegime: "loss-free",
+      baseInsufficient: false,
+      headInsufficient: false,
+      allCpuThrottleVerified: true,
+      allTransferVerified: false,
+    });
+    expect(bytesRow.finalVerdict).toBe("NO_VERDICT");
+    expect(bytesRow.reason).toContain("MISMATCH");
+
+    const lcpRow = buildCompareMetricRow({
+      metric: "lcpMs",
+      baseValues: [2000, 2000, 2000],
+      headValues: [2500, 2500, 2500],
+      lossRegime: "loss-free",
+      baseInsufficient: false,
+      headInsufficient: false,
+      allCpuThrottleVerified: true,
+      allTransferVerified: false,
+    });
+    expect(lcpRow.finalVerdict).toBe("REGRESSION");
   });
 
   it("marks jsHeapPeakMb informational and insufficient side INCONCLUSIVE", () => {
@@ -982,5 +1013,34 @@ describe("compareSummary (A/A and A/B aggregation)", () => {
     expect(md).toContain("1/2");
     expect(md).toContain("`lcpMs` (1)");
     expect(md).toContain("yes");
+  });
+
+  it("reads first error line from compare-error.json in failed repeats", () => {
+    const dir = mkdtempSync(join(tmpdir(), "vitaltest-err-summary-"));
+    try {
+      const repDir = join(dir, "rep-01");
+      mkdirSync(repDir, { recursive: true });
+      writeFileSync(
+        join(repDir, "compare-error.json"),
+        JSON.stringify({
+          message: "Boom on line 1\nSecond detail line",
+          stack: "Error: Boom\n at test",
+          phase: "measure:initial",
+          side: "base",
+          attempt: 1,
+          partialPasses: [],
+        }),
+        "utf8"
+      );
+      const entries = loadRealPageAaEntries(dir);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]!.errorLine).toBe("Boom on line 1");
+      const summary = summarizeRealPageAa(entries);
+      const md = formatRealPageAaSummaryMarkdown(summary);
+      expect(md).toContain("MISSING/FAILED");
+      expect(md).toContain("Boom on line 1");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

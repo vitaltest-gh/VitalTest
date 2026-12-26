@@ -24,6 +24,22 @@ export const CpuThrottleInfoSchema = z.strictObject({
   invalidReason: z.string().nullable(),
 });
 
+export const UnmeasuredHarEntrySchema = z.strictObject({
+  url: z.string(),
+  status: z.number().int().nullable(),
+  resourceType: z.string().nullable(),
+});
+
+export const TransferReconciliationSchema = z.strictObject({
+  cdpKb: z.number().min(0),
+  harKb: z.number().min(0).nullable(),
+  diffPct: z.number().min(0).nullable(),
+  status: z.enum(["OK", "OK_WITH_UNMEASURED", "MISMATCH"]),
+  skipped: z.record(z.string(), z.number().int().min(0)),
+  unmeasuredCount: z.number().int().min(0),
+  unmeasured: z.array(UnmeasuredHarEntrySchema),
+});
+
 export const PassResultSchema = z.strictObject({
   pass: z.number().int().min(1),
   attempt: z.number().int().min(1),
@@ -39,6 +55,11 @@ export const PassResultSchema = z.strictObject({
   heapSamples: z.number().int().min(0),
   totalTransferredKb: z.number().min(0).nullable(),
   harTransferredKb: z.number().min(0).nullable(),
+  transferVerified: z.boolean().optional(),
+  transferReconciliation: TransferReconciliationSchema.nullable().optional(),
+  settleReason: z.enum(["idle", "timeout"]).nullable().optional(),
+  settleMs: z.number().min(0).nullable().optional(),
+  inFlightRequests: z.array(z.string()).optional(),
   documentStatus: z.number().int().min(100).max(599).nullable().optional(),
   requestCount: z.number().int().min(0).optional(),
   harPath: z.string(),

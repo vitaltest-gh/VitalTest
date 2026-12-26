@@ -62,6 +62,7 @@ export interface EvaluateMetricVerdictInput {
   baseInsufficient: boolean;
   headInsufficient: boolean;
   allCpuThrottleVerified: boolean;
+  allTransferVerified?: boolean;
   tier?: MetricTier;
   floor?: number;
   relativeThreshold?: number;
@@ -166,6 +167,21 @@ export function evaluateMetricVerdict(input: EvaluateMetricVerdictInput): {
       deltaPct,
       reason:
         "CPU throttle was not verified on every counted pass; tbtMs verdict suppressed.",
+    };
+  }
+
+  if (
+    input.metric === "totalTransferredKb" &&
+    input.allTransferVerified === false
+  ) {
+    return {
+      verdict: "NO_VERDICT",
+      regimePolicy,
+      confirmRequired: false,
+      deltaAbs,
+      deltaPct,
+      reason:
+        "HAR/CDP transfer reconciliation MISMATCH on one or more counted passes; totalTransferredKb verdict suppressed.",
     };
   }
 
@@ -300,12 +316,14 @@ export function buildCompareMetricRow(params: {
   baseInsufficient: boolean;
   headInsufficient: boolean;
   allCpuThrottleVerified: boolean;
+  allTransferVerified?: boolean;
   relativeThreshold?: number;
   floor?: number;
   regimePolicy?: RegimePolicy;
   combinedBaseValues?: readonly (number | null)[];
   combinedHeadValues?: readonly (number | null)[];
   combinedAllCpuThrottleVerified?: boolean;
+  combinedAllTransferVerified?: boolean;
   combinedBaseInsufficient?: boolean;
   combinedHeadInsufficient?: boolean;
 }): CompareMetricResult {
@@ -328,6 +346,7 @@ export function buildCompareMetricRow(params: {
     baseInsufficient: params.baseInsufficient,
     headInsufficient: params.headInsufficient,
     allCpuThrottleVerified: params.allCpuThrottleVerified,
+    allTransferVerified: params.allTransferVerified,
   });
 
   if (
@@ -369,6 +388,8 @@ export function buildCompareMetricRow(params: {
     headInsufficient: params.combinedHeadInsufficient ?? params.headInsufficient,
     allCpuThrottleVerified:
       params.combinedAllCpuThrottleVerified ?? params.allCpuThrottleVerified,
+    allTransferVerified:
+      params.combinedAllTransferVerified ?? params.allTransferVerified,
   });
 
   const finalVerdict = resolveConfirmedVerdict(firstEval.verdict, combEval.verdict);

@@ -11,12 +11,13 @@ import {
   installInPageCollector,
 } from "./collect/inPage.js";
 import {
-  checkTransferReconciliation,
-  computeHarTransferredKb,
+  formatTransferReconciliationWarnings,
   HAR_RECONCILE_TOLERANCE_RATIO,
   HEAP_SAMPLE_INTERVAL_MS,
+  reconcileTransfer,
   startNodeMetricsCollector,
 } from "./collect/nodeMetrics.js";
+import { trackInFlightRequests, writeErrorArtifact } from "./errorArtifact.js";
 import {
   CLICK_METRIC_RULE,
   COMPARE_CONFIRM_EXTRA_PAIRS,
@@ -249,9 +250,13 @@ export async function compareVitaltest(
   let globalPassSeq = 0;
   let confirmOnFlagTriggered = false;
   let confirmExtraPairsRun = 0;
+  let phase = "init";
+  let currentSide: CompareSide | null = null;
+  let currentAttempt: number | null = null;
 
   try {
     if (effectiveMode === "netem") {
+      phase = "shaping";
       process.once("SIGINT", onSigint);
       process.once("SIGTERM", onSigterm);
       netemHandle = await applyNetemShaping(preset, {
@@ -260,6 +265,8 @@ export async function compareVitaltest(
       });
       netemWarnings.push(...netemHandle.plan.warnings);
     }
+
+    phase = "probe";
 
     if (probeTarget && baseFirstGotoUrl) {
       const probeWarnings: string[] = [];
@@ -385,7 +392,10 @@ export async function compareVitaltest(
     };
 
     // One discarded warmup pass per side (base, then head) on the warm browser process.
+    phase = "warmup";
     for (const side of ["base", "head"] as const) {
+      currentSide = side;
+      currentAttempt = 0;
       const context = await browser.newContext();
       const page = await context.newPage();
       const cdp = await context.newCDPSession(page);
@@ -412,11 +422,14 @@ export async function compareVitaltest(
       slot: number
     ) => {
       const state = sideState[side];
+      phase = `measure:${round}`;
+      currentSide = side;
       while (true) {
         globalPassSeq += 1;
         state.totalAttempts += 1;
         const passNumber = globalPassSeq;
         const sideAttempt = state.totalAttempts;
+        currentAttempt = sideAttempt;
         const harFileName = `${side}-attempt-${sideAttempt}.har`;
         const harPath = join(outDir, harFileName);
         let recordedHarPath = harFileName;
@@ -437,6 +450,10 @@ export async function compareVitaltest(
         let nodeCollector: Awaited<ReturnType<typeof startNodeMetricsCollector>> | null =
           null;
         let cdp: CDPSession | null = null;
+        let inFlightTracker: ReturnType<typeof trackInFlightRequests> | null = null;
+        let settleReason: "idle" | "timeout" | null = null;
+        let settleMs: number | null = null;
+        let inFlightRequests: string[] = [];
 
         try {
           await installInPageCollector(context);
@@ -444,6 +461,7 @@ export async function compareVitaltest(
           page.on("crash", () => {
             pageCrashed = true;
           });
+          inFlightTracker = trackInFlightRequests(page);
           cdp = await context.newCDPSession(page);
 
           const shapingInfo = await applyActiveShaping(cdp);
@@ -468,14 +486,27 @@ export async function compareVitaltest(
               : undefined
           );
 
+          const settleStart = Date.now();
           try {
             await page.waitForLoadState("networkidle", {
               timeout: SETTLE_TIMEOUT_MS,
             });
+            settleReason = "idle";
+            settleMs = Date.now() - settleStart;
           } catch {
+            settleReason = "timeout";
+            settleMs = Date.now() - settleStart;
+            inFlightRequests = inFlightTracker.listInFlight();
+            const inFlightLabel =
+              inFlightRequests.length > 0
+                ? ` Still in flight: ${inFlightRequests.join(", ")}`
+                : " (no pending requests tracked)";
             passWarnings.push(
-              `Network did not become idle (${NETWORK_IDLE_MS}ms window) within ${SETTLE_TIMEOUT_MS}ms`
+              `Network did not become idle (${NETWORK_IDLE_MS}ms window) within ${SETTLE_TIMEOUT_MS}ms (settleReason=timeout, settleMs=${settleMs}).${inFlightLabel}`
             );
+          } finally {
+            inFlightTracker.detach();
+            inFlightTracker = null;
           }
 
           await page.evaluate(
@@ -508,11 +539,17 @@ export async function compareVitaltest(
           cdp = null;
           await context.close();
 
-          const harTransferredKb = computeHarTransferredKb(harPath);
-          checkTransferReconciliation(
+          const transferReconciliation = reconcileTransfer(
             nodeMetrics.totalTransferredKb,
-            harTransferredKb,
+            harPath,
             HAR_RECONCILE_TOLERANCE_RATIO
+          );
+          const transferVerified = transferReconciliation.status !== "MISMATCH";
+          passWarnings.push(
+            ...formatTransferReconciliationWarnings(
+              transferReconciliation,
+              HAR_RECONCILE_TOLERANCE_RATIO
+            )
           );
 
           const isValid = cpuThrottle.cpuThrottleVerified;
@@ -546,7 +583,12 @@ export async function compareVitaltest(
             jsHeapPeakMb: nodeMetrics.jsHeapPeakMb,
             heapSamples: nodeMetrics.heapSamples,
             totalTransferredKb: nodeMetrics.totalTransferredKb,
-            harTransferredKb,
+            harTransferredKb: transferReconciliation.harKb,
+            transferVerified,
+            transferReconciliation,
+            settleReason,
+            settleMs,
+            inFlightRequests,
             documentStatus: flowMeta.documentStatus,
             requestCount: nodeMetrics.requestCount,
             harPath: recordedHarPath,
@@ -566,6 +608,10 @@ export async function compareVitaltest(
           }
           return;
         } catch (passError) {
+          if (inFlightTracker) {
+            inFlightTracker.detach();
+            inFlightTracker = null;
+          }
           const oomSuspected = isOomSuspectedError(passError, pageCrashed);
           const rawMsg =
             passError instanceof Error ? passError.message : String(passError);
@@ -627,6 +673,11 @@ export async function compareVitaltest(
             heapSamples: 0,
             totalTransferredKb: null,
             harTransferredKb: null,
+            transferVerified: false,
+            transferReconciliation: null,
+            settleReason,
+            settleMs,
+            inFlightRequests,
             documentStatus: null,
             requestCount: 0,
             harPath: recordedHarPath,
@@ -694,6 +745,11 @@ export async function compareVitaltest(
       [...initialBaseValid, ...initialHeadValid].every(
         (p) => p.cpuThrottle.cpuThrottleVerified
       );
+    const initialAllTransferVerified =
+      [...initialBaseValid, ...initialHeadValid].length > 0 &&
+      [...initialBaseValid, ...initialHeadValid].every(
+        (p) => p.transferVerified !== false
+      );
 
     const firstRoundRows = buildMetricKeys().map((metric) =>
       buildCompareMetricRow({
@@ -704,6 +760,7 @@ export async function compareVitaltest(
         baseInsufficient: initialBaseInsufficient,
         headInsufficient: initialHeadInsufficient,
         allCpuThrottleVerified: initialAllCpuVerified,
+        allTransferVerified: initialAllTransferVerified,
       })
     );
 
@@ -721,6 +778,14 @@ export async function compareVitaltest(
       );
       await executeSchedule(confirmExtraPairsRun, options.pairs, "confirm");
     }
+  } catch (fatalError) {
+    writeErrorArtifact(outDir, "compare-error.json", fatalError, {
+      phase,
+      side: currentSide,
+      attempt: currentAttempt,
+      partialPasses: passResults,
+    });
+    throw fatalError;
   } finally {
     if (browser) {
       await browser.close();
@@ -731,6 +796,8 @@ export async function compareVitaltest(
     process.removeListener("SIGINT", onSigint);
     process.removeListener("SIGTERM", onSigterm);
   }
+
+  phase = "finalize";
 
   const isValidCountedPass = (p: ComparePassRecord) =>
     p.valid && !p.oomSuspected && p.error === null && p.cpuThrottle.cpuThrottleVerified;
@@ -764,6 +831,16 @@ export async function compareVitaltest(
     [...combinedBaseValid, ...combinedHeadValid].every(
       (p) => p.cpuThrottle.cpuThrottleVerified
     );
+  const initialAllTransferVerified =
+    initialBaseValid.length + initialHeadValid.length > 0 &&
+    [...initialBaseValid, ...initialHeadValid].every(
+      (p) => p.transferVerified !== false
+    );
+  const combinedAllTransferVerified =
+    combinedBaseValid.length + combinedHeadValid.length > 0 &&
+    [...combinedBaseValid, ...combinedHeadValid].every(
+      (p) => p.transferVerified !== false
+    );
 
   const metricKeys = [
     "lcpMs",
@@ -785,6 +862,7 @@ export async function compareVitaltest(
       baseInsufficient: initialBaseInsufficient,
       headInsufficient: initialHeadInsufficient,
       allCpuThrottleVerified: initialAllCpuVerified,
+      allTransferVerified: initialAllTransferVerified,
       combinedBaseValues: confirmOnFlagTriggered
         ? combinedBaseValid.map((p) => getPassMetricValue(p, metric))
         : undefined,
@@ -793,6 +871,9 @@ export async function compareVitaltest(
         : undefined,
       combinedAllCpuThrottleVerified: confirmOnFlagTriggered
         ? combinedAllCpuVerified
+        : undefined,
+      combinedAllTransferVerified: confirmOnFlagTriggered
+        ? combinedAllTransferVerified
         : undefined,
       combinedBaseInsufficient: confirmOnFlagTriggered
         ? combinedBaseInsufficient
