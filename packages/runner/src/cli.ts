@@ -1,5 +1,6 @@
 import { Command } from "commander";
-import { RunCliOptionsSchema } from "./cliOptions.js";
+import { CompareCliOptionsSchema, RunCliOptionsSchema } from "./cliOptions.js";
+import { compareVitaltest, resolveTargetToFlow } from "./compare.js";
 import { loadFlow, urlToFlow } from "./flow/schema.js";
 import { runVitaltest } from "./run.js";
 import { shouldExitNonZero } from "./shaping/cpuVerify.js";
@@ -105,6 +106,92 @@ program
       ) {
         console.error(
           `Error: run incomplete (valid=${results.validPassCount}/${results.passCount}, insufficientValidPasses=${results.insufficientValidPasses}, crashed=${crashedPasses.length}, oomSuspected=${crashedPasses.some((p) => p.oomSuspected)}).`
+        );
+        process.exitCode = 1;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`Error: ${message}`);
+      process.exitCode = 1;
+    }
+  });
+
+program
+  .command("compare")
+  .description("Compare base and head (URL or flow JSON) in ABBA order in the same job")
+  .requiredOption("--base <urlOrFlow>", "Base URL or path to base flow JSON file")
+  .requiredOption("--head <urlOrFlow>", "Head URL or path to head flow JSON file")
+  .option("--preset <name>", "Preset name from @vitaltest/presets")
+  .option("--preset-file <path>", "Path to a custom preset JSON file (mutually exclusive with --preset)")
+  .option("--pairs <number>", "Initial number of ABBA pairs (one pass per side per pair)", "3")
+  .option("--out <dir>", "Output directory for compare.json, compare.md, and HAR files", "./out")
+  .option("--shaping <mode>", "Shaping mode: auto | netem | cdp | none", "auto")
+  .option("--allow-host-shaping", "Allow tc netem outside a container (dangerous: can cut off SSH/network)")
+  .action(async (rawOptions: Record<string, unknown>) => {
+    const parsed = CompareCliOptionsSchema.safeParse(rawOptions);
+    if (!parsed.success) {
+      const details = parsed.error.issues
+        .map((issue) => `${issue.path.join(".") || "options"}: ${issue.message}`)
+        .join("\n");
+      console.error(`Invalid CLI options:\n${details}`);
+      process.exitCode = 1;
+      return;
+    }
+
+    const opts = parsed.data;
+    try {
+      const baseFlow = resolveTargetToFlow(opts.base);
+      const headFlow = resolveTargetToFlow(opts.head);
+      const startMs = Date.now();
+      const result = await compareVitaltest({
+        baseFlow,
+        headFlow,
+        presetName: opts.preset,
+        presetFile: opts.presetFile,
+        pairs: opts.pairs,
+        outDir: opts.out,
+        shaping: opts.shaping,
+        allowHostShaping: opts.allowHostShaping ?? false,
+      });
+      const wallTimeSec = ((Date.now() - startMs) / 1000).toFixed(1);
+
+      console.log(
+        `VitalTest compare completed (${wallTimeSec}s wall) -> ${opts.out}/compare.json, ${opts.out}/compare.md`
+      );
+      console.log(`  Overall:     ${result.overallVerdict}`);
+      console.log(
+        `  Preset:      ${result.environment.preset.name} (${result.environment.preset.origin}, lossRegime=${result.lossRegime}, shaping=${result.environment.shapingMethod})`
+      );
+      console.log(
+        `  Base:        ${result.base.validPassCount}/${result.base.requiredPairs} valid (${result.base.totalAttempts} attempts, ${result.base.cpuThrottleRetryCount} retries)`
+      );
+      console.log(
+        `  Head:        ${result.head.validPassCount}/${result.head.requiredPairs} valid (${result.head.totalAttempts} attempts, ${result.head.cpuThrottleRetryCount} retries)`
+      );
+      console.log(
+        `  Confirm:     triggered=${result.confirmOnFlagTriggered}, extraPairsRun=${result.confirmExtraPairsRun}`
+      );
+      for (const m of result.metrics) {
+        const b = m.baseMedian === null ? "null" : `${m.baseMedian.toFixed(1)} ${m.unit}`;
+        const h = m.headMedian === null ? "null" : `${m.headMedian.toFixed(1)} ${m.unit}`;
+        const dPct =
+          m.deltaPct === null
+            ? "n/a"
+            : `${m.deltaPct >= 0 ? "+" : ""}${m.deltaPct.toFixed(1)}%`;
+        console.log(
+          `  ${m.metric}: ${b} -> ${h} (${dPct}) [1st=${m.firstRoundVerdict}, final=${m.finalVerdict}]`
+        );
+      }
+      if (result.warnings.length > 0) {
+        console.log(`  Warnings (${result.warnings.length}):`);
+        for (const w of result.warnings) {
+          console.log(`    - ${w}`);
+        }
+      }
+
+      if (result.overallVerdict === "INCONCLUSIVE") {
+        console.error(
+          `Error: comparison INCONCLUSIVE (${result.inconclusiveReason ?? "unknown reason"}).`
         );
         process.exitCode = 1;
       }

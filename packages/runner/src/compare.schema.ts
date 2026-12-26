@@ -1,0 +1,97 @@
+import { z } from "zod";
+import { EnvironmentSchema, PassResultSchema } from "./results.schema.js";
+
+export const LossRegimeSchema = z.enum(["loss-free", "low", "resilience"]);
+export type LossRegime = z.infer<typeof LossRegimeSchema>;
+
+export const MetricVerdictSchema = z.enum([
+  "REGRESSION",
+  "IMPROVEMENT",
+  "UNCHANGED",
+  "UNCONFIRMED (noise)",
+  "INFORMATIONAL",
+  "NO_VERDICT",
+  "INCONCLUSIVE",
+]);
+export type MetricVerdict = z.infer<typeof MetricVerdictSchema>;
+
+export const OverallVerdictSchema = z.enum([
+  "REGRESSION",
+  "IMPROVEMENT",
+  "UNCHANGED",
+  "UNCONFIRMED (noise)",
+  "RESILIENCE_ONLY",
+  "INCONCLUSIVE",
+]);
+export type OverallVerdict = z.infer<typeof OverallVerdictSchema>;
+
+export const SideSpreadSchema = z.strictObject({
+  min: z.number().nullable(),
+  median: z.number().nullable(),
+  max: z.number().nullable(),
+  values: z.array(z.number().nullable()),
+});
+
+export const CompareMetricResultSchema = z.strictObject({
+  metric: z.string(),
+  unit: z.enum(["ms", "KB", "MB"]),
+  tier: z.enum(["verdict", "cpu-gated", "informational"]),
+  floor: z.number().nonnegative(),
+  relativeThreshold: z.number().nonnegative(),
+  baseMedian: z.number().nullable(),
+  headMedian: z.number().nullable(),
+  deltaAbs: z.number().nullable(),
+  deltaPct: z.number().nullable(),
+  baseSpread: SideSpreadSchema,
+  headSpread: SideSpreadSchema,
+  firstRoundVerdict: MetricVerdictSchema,
+  finalVerdict: MetricVerdictSchema,
+  reason: z.string().nullable(),
+});
+export type CompareMetricResult = z.infer<typeof CompareMetricResultSchema>;
+
+export const CompareSideSummarySchema = z.strictObject({
+  flowName: z.string(),
+  stepCount: z.number().int().min(1),
+  requiredPairs: z.number().int().min(1),
+  validPassCount: z.number().int().min(0),
+  totalAttempts: z.number().int().min(0),
+  cpuThrottleRetryCount: z.number().int().min(0),
+  insufficientValidPasses: z.boolean(),
+  allCpuThrottleVerified: z.boolean(),
+});
+
+export const ComparePassRecordSchema = PassResultSchema.extend({
+  side: z.enum(["base", "head"]),
+  round: z.enum(["initial", "confirm"]),
+  slot: z.number().int().min(1),
+});
+export type ComparePassRecord = z.infer<typeof ComparePassRecordSchema>;
+
+export const CompareResultSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  timestamp: z.string(),
+  lossRegime: LossRegimeSchema,
+  confirmOnFlagTriggered: z.boolean(),
+  confirmExtraPairsRun: z.number().int().min(0),
+  overallVerdict: OverallVerdictSchema,
+  inconclusiveReason: z.string().nullable(),
+  ruleParameters: z.strictObject({
+    relativeThreshold: z.number().nonnegative(),
+    timeFloorMs: z.number().nonnegative(),
+    clickFloorMs: z.number().nonnegative(),
+    transferFloorKb: z.number().nonnegative(),
+    heapFloorMb: z.number().nonnegative(),
+    confirmExtraPairs: z.number().int().nonnegative(),
+    maxConfirmExtraPairs: z.number().int().nonnegative(),
+    lowLossMaxPct: z.number().nonnegative(),
+    maxCpuThrottleRetriesPerSide: z.number().int().nonnegative(),
+  }),
+  base: CompareSideSummarySchema,
+  head: CompareSideSummarySchema,
+  environment: EnvironmentSchema,
+  metrics: z.array(CompareMetricResultSchema),
+  passes: z.array(ComparePassRecordSchema),
+  warnings: z.array(z.string()),
+});
+export type CompareResult = z.infer<typeof CompareResultSchema>;

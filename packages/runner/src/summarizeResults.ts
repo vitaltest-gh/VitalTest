@@ -35,16 +35,16 @@ export interface ResultsSummaryInput {
   warnings: string[];
 }
 
-function fmtNum(value: number | null, suffix: string): string {
+export function fmtNum(value: number | null, suffix: string): string {
   return value === null ? "n/a" : `${value.toFixed(1)}${suffix}`;
 }
 
-function fmtMedian(value: number | null, suppressed: boolean): string {
+export function fmtMedian(value: number | null, suppressed: boolean): string {
   if (suppressed) return "suppressed";
   return value === null ? "null" : `${value.toFixed(1)} ms`;
 }
 
-function escapeCell(text: string): string {
+export function escapeCell(text: string): string {
   return text.replaceAll("|", "\\|").replaceAll("\n", " ");
 }
 

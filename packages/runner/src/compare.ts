@@ -1,0 +1,908 @@
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { chromium, type Browser, type CDPSession, type Page } from "playwright";
+import { loadPreset } from "@vitaltest/presets";
+import { runCpuBenchmark } from "./benchmark.js";
+import { readCgroupLimits } from "./cgroup.js";
+import {
+  armClickMeasure,
+  awaitClickMeasure,
+  collectInPageMetrics,
+  installInPageCollector,
+} from "./collect/inPage.js";
+import {
+  checkTransferReconciliation,
+  computeHarTransferredKb,
+  HAR_RECONCILE_TOLERANCE_RATIO,
+  HEAP_SAMPLE_INTERVAL_MS,
+  startNodeMetricsCollector,
+} from "./collect/nodeMetrics.js";
+import {
+  COMPARE_CLICK_FLOOR_MS,
+  COMPARE_CONFIRM_EXTRA_PAIRS,
+  COMPARE_HEAP_FLOOR_MB,
+  COMPARE_LOW_LOSS_MAX_PCT,
+  COMPARE_MAX_CONFIRM_EXTRA_PAIRS,
+  COMPARE_RELATIVE_THRESHOLD,
+  COMPARE_TIME_FLOOR_MS,
+  COMPARE_TRANSFER_FLOOR_KB,
+} from "./compareConfig.js";
+import {
+  buildAbbaSchedule,
+  buildCompareMetricRow,
+  computeOverallVerdict,
+  formatCompareMarkdown,
+  getLossRegime,
+  isActionableVerdict,
+  type CompareSide,
+} from "./compareCore.js";
+import {
+  CompareResultSchema,
+  type ComparePassRecord,
+  type CompareResult,
+} from "./compare.schema.js";
+import { buildEnvironmentBlock } from "./env.js";
+import { loadFlow, urlToFlow, type Flow } from "./flow/schema.js";
+import {
+  isOomSuspectedError,
+  loadPresetFile,
+  NETWORK_IDLE_MS,
+  SETTLE_TIMEOUT_MS,
+} from "./run.js";
+import {
+  applyCdpShaping,
+  applyCpuOnlyThrottling,
+  type ShapingMethod,
+} from "./shaping/cdp.js";
+import {
+  evaluateCpuThrottlePass,
+  MAX_CPU_THROTTLE_RETRIES,
+  measureCpuProbeBaseline,
+  runInPageCpuProbe,
+  type CpuThrottleInfo,
+} from "./shaping/cpuVerify.js";
+import {
+  applyNetemShaping,
+  probeNetemAvailability,
+  type NetemHandle,
+} from "./shaping/netem.js";
+import {
+  evaluateShapingProbeRtt,
+  measureDownloadThroughput,
+  measureTcpConnectRtt,
+  parseProbeTarget,
+  SHAPING_PROBE_RTT_RUNS,
+  SHAPING_PROBE_RTT_TOLERANCE_RATIO,
+  type ShapingProbeResult,
+} from "./shaping/probe.js";
+
+export interface CompareOptions {
+  baseFlow: Flow;
+  headFlow: Flow;
+  presetName?: string;
+  presetFile?: string;
+  pairs: number;
+  outDir: string;
+  shaping: "auto" | "cdp" | "none" | "netem";
+  allowHostShaping?: boolean;
+}
+
+export function resolveTargetToFlow(input: string): Flow {
+  if (/^https?:\/\//i.test(input)) {
+    return urlToFlow(input);
+  }
+  return loadFlow(input);
+}
+
+function getFirstGotoUrl(flow: Flow): string | null {
+  const step = flow.steps.find((s) => s.type === "goto");
+  return step && step.type === "goto" ? step.url : null;
+}
+
+function getPassMetricValue(
+  pass: ComparePassRecord,
+  metric: string
+): number | null {
+  switch (metric) {
+    case "lcpMs":
+      return pass.lcpMs;
+    case "fcpMs":
+      return pass.fcpMs;
+    case "tbtMs":
+      return pass.tbtMs;
+    case "totalTransferredKb":
+      return pass.totalTransferredKb;
+    case "jsHeapPeakMb":
+      return pass.jsHeapPeakMb;
+    default:
+      if (metric.startsWith("clickToPaintMs.")) {
+        const label = metric.slice("clickToPaintMs.".length);
+        return pass.clickToPaintMs[label] ?? null;
+      }
+      return null;
+  }
+}
+
+export async function compareVitaltest(
+  options: CompareOptions
+): Promise<CompareResult> {
+  if (Boolean(options.presetName) === Boolean(options.presetFile)) {
+    throw new Error(
+      "Provide exactly one of presetName (--preset) or presetFile (--preset-file)."
+    );
+  }
+  const presetOrigin: "builtin" | "custom" = options.presetFile
+    ? "custom"
+    : "builtin";
+  const presetPath: string | null = options.presetFile ?? null;
+  const preset = options.presetFile
+    ? loadPresetFile(options.presetFile)
+    : loadPreset(options.presetName!);
+  const lossRegime = getLossRegime(preset.network.packetLossPct);
+
+  const outDir = resolve(options.outDir);
+  mkdirSync(outDir, { recursive: true });
+  const invalidHarDir = join(outDir, "invalid");
+
+  const allowHostShaping = options.allowHostShaping ?? false;
+  const appliedLimits = readCgroupLimits();
+
+  let effectiveMode: "netem" | "cdp" | "none";
+  let shapingFallbackReason: string | null = null;
+  if (options.shaping === "netem") {
+    effectiveMode = "netem";
+  } else if (options.shaping === "cdp") {
+    effectiveMode = "cdp";
+  } else if (options.shaping === "none") {
+    effectiveMode = "none";
+  } else {
+    const netemAvail = await probeNetemAvailability({ allowHostShaping });
+    if (netemAvail.available) {
+      effectiveMode = "netem";
+    } else {
+      effectiveMode = "cdp";
+      shapingFallbackReason = netemAvail.reason;
+    }
+  }
+
+  const cpuBenchmark = runCpuBenchmark();
+  const baseFirstGotoUrl = getFirstGotoUrl(options.baseFlow);
+  const headFirstGotoUrl = getFirstGotoUrl(options.headFlow);
+  const probeTarget = baseFirstGotoUrl ? parseProbeTarget(baseFirstGotoUrl) : null;
+
+  let baselineRttMs: number | null = null;
+  if (probeTarget) {
+    baselineRttMs = await measureTcpConnectRtt(
+      probeTarget.host,
+      probeTarget.port,
+      SHAPING_PROBE_RTT_RUNS
+    );
+  }
+
+  let netemHandle: NetemHandle | null = null;
+  const netemWarnings: string[] = [];
+  let shapingProbe: ShapingProbeResult | null = null;
+
+  const onSigint = () => {
+    void (netemHandle?.cleanup() ?? Promise.resolve()).finally(() => {
+      process.exit(130);
+    });
+  };
+  const onSigterm = () => {
+    void (netemHandle?.cleanup() ?? Promise.resolve()).finally(() => {
+      process.exit(143);
+    });
+  };
+
+  let browser: Browser | null = null;
+  let chromiumVersion = "unknown";
+  const passResults: ComparePassRecord[] = [];
+  const clickLabels = new Set<string>();
+  let recordedShapingMethod: ShapingMethod =
+    effectiveMode === "netem"
+      ? "netem"
+      : effectiveMode === "cdp"
+        ? "cdp-emulation"
+        : "none";
+  let recordedNotApplied: string[] = [];
+
+  const sideState: Record<
+    CompareSide,
+    {
+      flow: Flow;
+      baselineOriginUrl: string;
+      remainingRetries: number;
+      totalAttempts: number;
+      retryCount: number;
+      validPassCount: number;
+    }
+  > = {
+    base: {
+      flow: options.baseFlow,
+      baselineOriginUrl: baseFirstGotoUrl
+        ? new URL("/", baseFirstGotoUrl).toString()
+        : "about:blank",
+      remainingRetries: MAX_CPU_THROTTLE_RETRIES,
+      totalAttempts: 0,
+      retryCount: 0,
+      validPassCount: 0,
+    },
+    head: {
+      flow: options.headFlow,
+      baselineOriginUrl: headFirstGotoUrl
+        ? new URL("/", headFirstGotoUrl).toString()
+        : "about:blank",
+      remainingRetries: MAX_CPU_THROTTLE_RETRIES,
+      totalAttempts: 0,
+      retryCount: 0,
+      validPassCount: 0,
+    },
+  };
+
+  let globalPassSeq = 0;
+  let confirmOnFlagTriggered = false;
+  let confirmExtraPairsRun = 0;
+
+  try {
+    if (effectiveMode === "netem") {
+      process.once("SIGINT", onSigint);
+      process.once("SIGTERM", onSigterm);
+      netemHandle = await applyNetemShaping(preset, {
+        allowHostShaping,
+        targetHostname: probeTarget?.host,
+      });
+      netemWarnings.push(...netemHandle.plan.warnings);
+    }
+
+    if (probeTarget && baseFirstGotoUrl) {
+      const probeWarnings: string[] = [];
+      let shapedRttMs: number | null = null;
+      let rttDeltaPct: number | null = null;
+      let achievedDownloadKbps: number | null = null;
+      let downloadProbeUrl: string | null = null;
+      let downloadProbeBytes: number | null = null;
+
+      if (effectiveMode === "netem") {
+        shapedRttMs = await measureTcpConnectRtt(
+          probeTarget.host,
+          probeTarget.port,
+          SHAPING_PROBE_RTT_RUNS
+        );
+        const rttEval = evaluateShapingProbeRtt(
+          shapedRttMs,
+          preset.network.rttMs,
+          SHAPING_PROBE_RTT_TOLERANCE_RATIO
+        );
+        rttDeltaPct = rttEval.rttDeltaPct;
+        if (rttEval.warning) {
+          probeWarnings.push(rttEval.warning);
+        }
+
+        const dl = await measureDownloadThroughput(baseFirstGotoUrl);
+        downloadProbeUrl = dl.url;
+        downloadProbeBytes = dl.bytes;
+        achievedDownloadKbps = dl.achievedDownloadKbps;
+        if (dl.warning) {
+          probeWarnings.push(dl.warning);
+        }
+      } else if (effectiveMode === "none") {
+        const dl = await measureDownloadThroughput(baseFirstGotoUrl);
+        downloadProbeUrl = dl.url;
+        downloadProbeBytes = dl.bytes;
+        achievedDownloadKbps = dl.achievedDownloadKbps;
+        if (dl.warning) {
+          probeWarnings.push(dl.warning);
+        }
+      } else {
+        probeWarnings.push(
+          "CDP emulation applies only inside Chromium; Node-side TCP/HTTP probe cannot measure CDP throttling."
+        );
+      }
+
+      shapingProbe = {
+        probeTarget: `${probeTarget.host}:${probeTarget.port}`,
+        downloadProbeUrl,
+        baselineRttMs,
+        shapedRttMs,
+        expectedRttMs: preset.network.rttMs,
+        rttDeltaPct,
+        achievedDownloadKbps,
+        expectedDownloadKbps: preset.network.downloadKbps,
+        downloadProbeBytes,
+        warnings: probeWarnings,
+      };
+    }
+
+    browser = await chromium.launch({ headless: true });
+    chromiumVersion = browser.version();
+
+    const shouldVerifyCpuThrottle =
+      effectiveMode !== "none" && preset.device.cpuSlowdown > 1;
+
+    const executeFlowSteps = async (
+      flow: Flow,
+      page: Page,
+      recordClicks: boolean,
+      clickToPaintMs: Record<string, number | null>,
+      passWarnings: string[],
+      onFirstGoto?: () => Promise<void>
+    ) => {
+      let ranFirstGoto = false;
+      for (const step of flow.steps) {
+        if (step.type === "goto") {
+          await page.goto(step.url, {
+            waitUntil: "load",
+            timeout: SETTLE_TIMEOUT_MS,
+          });
+          if (!ranFirstGoto) {
+            ranFirstGoto = true;
+            if (onFirstGoto) {
+              await onFirstGoto();
+            }
+          }
+        } else if (step.type === "fill") {
+          await page.locator(step.selector).first().fill(step.value);
+        } else if (step.type === "waitForSelector") {
+          await page
+            .locator(step.selector)
+            .first()
+            .waitFor({
+              state: "visible",
+              timeout: step.timeoutMs ?? SETTLE_TIMEOUT_MS,
+            });
+        } else if (step.type === "click") {
+          if (recordClicks && step.measure) {
+            clickLabels.add(step.measure);
+            await armClickMeasure(page, step.measure);
+            await page.locator(step.selector).first().click();
+            const measured = await awaitClickMeasure(page, step.measure);
+            clickToPaintMs[step.measure] = measured.durationMs;
+            if (measured.warning) {
+              passWarnings.push(measured.warning);
+            }
+          } else {
+            await page.locator(step.selector).first().click();
+          }
+        }
+      }
+    };
+
+    const applyActiveShaping = async (cdp: CDPSession) => {
+      if (effectiveMode === "netem") {
+        return applyCpuOnlyThrottling(cdp, preset, appliedLimits, netemWarnings);
+      }
+      return applyCdpShaping(cdp, preset, effectiveMode, appliedLimits);
+    };
+
+    // One discarded warmup pass per side (base, then head) on the warm browser process.
+    for (const side of ["base", "head"] as const) {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const cdp = await context.newCDPSession(page);
+
+      const shapingInfo = await applyActiveShaping(cdp);
+      recordedShapingMethod = shapingInfo.shapingMethod;
+      recordedNotApplied = shapingInfo.notApplied;
+
+      await executeFlowSteps(sideState[side].flow, page, false, {}, []);
+      try {
+        await page.waitForLoadState("networkidle", {
+          timeout: SETTLE_TIMEOUT_MS,
+        });
+      } catch {
+        // Warmup is discarded; settle timeouts are only reported on measured passes.
+      }
+      await cdp.detach();
+      await context.close();
+    }
+
+    const runVerifiedSlot = async (
+      side: CompareSide,
+      round: "initial" | "confirm",
+      slot: number
+    ) => {
+      const state = sideState[side];
+      while (true) {
+        globalPassSeq += 1;
+        state.totalAttempts += 1;
+        const passNumber = globalPassSeq;
+        const sideAttempt = state.totalAttempts;
+        const harFileName = `${side}-attempt-${sideAttempt}.har`;
+        const harPath = join(outDir, harFileName);
+        let recordedHarPath = harFileName;
+        const passWarnings: string[] = [];
+        const clickToPaintMs: Record<string, number | null> = {};
+        let pageCrashed = false;
+        let preCpuProbeMs: number | null = null;
+        let postCpuProbeMs: number | null = null;
+
+        const cpuProbeBaselineMs = shouldVerifyCpuThrottle
+          ? await measureCpuProbeBaseline(browser!, state.baselineOriginUrl)
+          : null;
+
+        const context = await browser!.newContext({
+          recordHar: { path: harPath, mode: "full", content: "omit" },
+        });
+
+        let nodeCollector: Awaited<ReturnType<typeof startNodeMetricsCollector>> | null =
+          null;
+        let cdp: CDPSession | null = null;
+
+        try {
+          await installInPageCollector(context);
+          const page = await context.newPage();
+          page.on("crash", () => {
+            pageCrashed = true;
+          });
+          cdp = await context.newCDPSession(page);
+
+          const shapingInfo = await applyActiveShaping(cdp);
+          recordedShapingMethod = shapingInfo.shapingMethod;
+          recordedNotApplied = shapingInfo.notApplied;
+
+          nodeCollector = await startNodeMetricsCollector(
+            cdp,
+            HEAP_SAMPLE_INTERVAL_MS
+          );
+
+          await executeFlowSteps(
+            state.flow,
+            page,
+            true,
+            clickToPaintMs,
+            passWarnings,
+            shouldVerifyCpuThrottle
+              ? async () => {
+                  preCpuProbeMs = await runInPageCpuProbe(page, undefined, true);
+                }
+              : undefined
+          );
+
+          try {
+            await page.waitForLoadState("networkidle", {
+              timeout: SETTLE_TIMEOUT_MS,
+            });
+          } catch {
+            passWarnings.push(
+              `Network did not become idle (${NETWORK_IDLE_MS}ms window) within ${SETTLE_TIMEOUT_MS}ms`
+            );
+          }
+
+          await page.evaluate(
+            () =>
+              new Promise<void>((resolveFrame) => {
+                requestAnimationFrame(() => resolveFrame());
+              })
+          );
+
+          const inPage = await collectInPageMetrics(page);
+          passWarnings.push(...inPage.warnings);
+
+          const nodeMetrics = await nodeCollector.stop();
+          nodeCollector = null;
+
+          if (shouldVerifyCpuThrottle) {
+            postCpuProbeMs = await runInPageCpuProbe(page, undefined, false);
+          }
+
+          const cpuThrottle = evaluateCpuThrottlePass({
+            requestedRate:
+              effectiveMode === "none" ? 1 : preset.device.cpuSlowdown,
+            shapingMethod: recordedShapingMethod,
+            baselineMs: cpuProbeBaselineMs,
+            preMs: preCpuProbeMs,
+            postMs: postCpuProbeMs,
+          });
+
+          await cdp.detach();
+          cdp = null;
+          await context.close();
+
+          const harTransferredKb = computeHarTransferredKb(harPath);
+          checkTransferReconciliation(
+            nodeMetrics.totalTransferredKb,
+            harTransferredKb,
+            HAR_RECONCILE_TOLERANCE_RATIO
+          );
+
+          const isValid = cpuThrottle.cpuThrottleVerified;
+          if (!isValid && cpuThrottle.invalidReason) {
+            passWarnings.push(
+              `INVALID PASS (${side} slot ${slot}, excluded): ${cpuThrottle.invalidReason}`
+            );
+            if (existsSync(harPath)) {
+              mkdirSync(invalidHarDir, { recursive: true });
+              renameSync(harPath, join(invalidHarDir, harFileName));
+              recordedHarPath = `invalid/${harFileName}`;
+            }
+          } else {
+            state.validPassCount += 1;
+          }
+
+          passResults.push({
+            side,
+            round,
+            slot,
+            pass: passNumber,
+            attempt: sideAttempt,
+            valid: isValid,
+            invalidReason: isValid ? null : cpuThrottle.invalidReason,
+            lcpMs: inPage.lcpMs,
+            fcpMs: inPage.fcpMs,
+            tbtMs: inPage.tbtMs,
+            longTaskCount: inPage.longTaskCount,
+            clickToPaintMs,
+            jsHeapPeakMb: nodeMetrics.jsHeapPeakMb,
+            heapSamples: nodeMetrics.heapSamples,
+            totalTransferredKb: nodeMetrics.totalTransferredKb,
+            harTransferredKb,
+            harPath: recordedHarPath,
+            cpuThrottle,
+            oomSuspected: false,
+            error: null,
+            warnings: passWarnings,
+          });
+
+          if (isValid) {
+            return;
+          }
+          if (state.remainingRetries > 0) {
+            state.remainingRetries -= 1;
+            state.retryCount += 1;
+            continue;
+          }
+          return;
+        } catch (passError) {
+          const oomSuspected = isOomSuspectedError(passError, pageCrashed);
+          const rawMsg =
+            passError instanceof Error ? passError.message : String(passError);
+          const errorMsg = oomSuspected
+            ? `Chromium crashed or closed unexpectedly (OOM suspected under memory cap ${appliedLimits.memoryMb ?? "none"} MB): ${rawMsg}`
+            : rawMsg;
+
+          if (nodeCollector) {
+            try {
+              await nodeCollector.stop();
+            } catch {
+              // ignore teardown error after crash
+            }
+          }
+          if (cdp) {
+            try {
+              await cdp.detach();
+            } catch {
+              // ignore teardown error after crash
+            }
+          }
+          try {
+            await context.close();
+          } catch {
+            // ignore teardown error after crash
+          }
+
+          const failedCpuThrottle: CpuThrottleInfo = evaluateCpuThrottlePass({
+            requestedRate:
+              effectiveMode === "none" ? 1 : preset.device.cpuSlowdown,
+            shapingMethod: recordedShapingMethod,
+            baselineMs: cpuProbeBaselineMs,
+            preMs: preCpuProbeMs,
+            postMs: postCpuProbeMs,
+          });
+
+          if (existsSync(harPath)) {
+            mkdirSync(invalidHarDir, { recursive: true });
+            renameSync(harPath, join(invalidHarDir, harFileName));
+            recordedHarPath = `invalid/${harFileName}`;
+          }
+
+          passWarnings.push(errorMsg);
+          passResults.push({
+            side,
+            round,
+            slot,
+            pass: passNumber,
+            attempt: sideAttempt,
+            valid: false,
+            invalidReason: errorMsg,
+            lcpMs: null,
+            fcpMs: null,
+            tbtMs: null,
+            longTaskCount: 0,
+            clickToPaintMs,
+            jsHeapPeakMb: null,
+            heapSamples: 0,
+            totalTransferredKb: null,
+            harTransferredKb: null,
+            harPath: recordedHarPath,
+            cpuThrottle: failedCpuThrottle,
+            oomSuspected,
+            error: errorMsg,
+            warnings: passWarnings,
+          });
+
+          if (!oomSuspected) {
+            throw passError;
+          }
+          if (state.remainingRetries > 0) {
+            state.remainingRetries -= 1;
+            state.retryCount += 1;
+            continue;
+          }
+          return;
+        }
+      }
+    };
+
+    const executeSchedule = async (
+      pairsToRun: number,
+      startPairIndex: number,
+      round: "initial" | "confirm"
+    ) => {
+      const schedule = buildAbbaSchedule(pairsToRun, startPairIndex);
+      const slotCounters: Record<CompareSide, number> = {
+        base: startPairIndex,
+        head: startPairIndex,
+      };
+      for (const side of schedule) {
+        slotCounters[side] += 1;
+        await runVerifiedSlot(side, round, slotCounters[side]);
+      }
+    };
+
+    await executeSchedule(options.pairs, 0, "initial");
+
+    const buildMetricKeys = () => [
+      "lcpMs",
+      "fcpMs",
+      "tbtMs",
+      "totalTransferredKb",
+      "jsHeapPeakMb",
+      ...[...clickLabels].sort().map((label) => `clickToPaintMs.${label}`),
+    ];
+
+    const isValidCountedPass = (p: ComparePassRecord) =>
+      p.valid && !p.oomSuspected && p.error === null && p.cpuThrottle.cpuThrottleVerified;
+
+    const initialBaseValid = passResults.filter(
+      (p) => p.round === "initial" && p.side === "base" && isValidCountedPass(p)
+    );
+    const initialHeadValid = passResults.filter(
+      (p) => p.round === "initial" && p.side === "head" && isValidCountedPass(p)
+    );
+    const initialBaseInsufficient = initialBaseValid.length < options.pairs;
+    const initialHeadInsufficient = initialHeadValid.length < options.pairs;
+    const initialAllCpuVerified =
+      [...initialBaseValid, ...initialHeadValid].length > 0 &&
+      [...initialBaseValid, ...initialHeadValid].every(
+        (p) => p.cpuThrottle.cpuThrottleVerified
+      );
+
+    const firstRoundRows = buildMetricKeys().map((metric) =>
+      buildCompareMetricRow({
+        metric,
+        baseValues: initialBaseValid.map((p) => getPassMetricValue(p, metric)),
+        headValues: initialHeadValid.map((p) => getPassMetricValue(p, metric)),
+        lossRegime,
+        baseInsufficient: initialBaseInsufficient,
+        headInsufficient: initialHeadInsufficient,
+        allCpuThrottleVerified: initialAllCpuVerified,
+      })
+    );
+
+    const shouldConfirm =
+      lossRegime !== "resilience" &&
+      !initialBaseInsufficient &&
+      !initialHeadInsufficient &&
+      firstRoundRows.some((r) => isActionableVerdict(r.firstRoundVerdict));
+
+    if (shouldConfirm) {
+      confirmOnFlagTriggered = true;
+      confirmExtraPairsRun = Math.min(
+        COMPARE_CONFIRM_EXTRA_PAIRS,
+        COMPARE_MAX_CONFIRM_EXTRA_PAIRS
+      );
+      await executeSchedule(confirmExtraPairsRun, options.pairs, "confirm");
+    }
+  } finally {
+    if (browser) {
+      await browser.close();
+    }
+    if (netemHandle) {
+      await netemHandle.cleanup();
+    }
+    process.removeListener("SIGINT", onSigint);
+    process.removeListener("SIGTERM", onSigterm);
+  }
+
+  const isValidCountedPass = (p: ComparePassRecord) =>
+    p.valid && !p.oomSuspected && p.error === null && p.cpuThrottle.cpuThrottleVerified;
+
+  const requiredPairs = options.pairs + confirmExtraPairsRun;
+  const initialBaseValid = passResults.filter(
+    (p) => p.round === "initial" && p.side === "base" && isValidCountedPass(p)
+  );
+  const initialHeadValid = passResults.filter(
+    (p) => p.round === "initial" && p.side === "head" && isValidCountedPass(p)
+  );
+  const combinedBaseValid = passResults.filter(
+    (p) => p.side === "base" && isValidCountedPass(p)
+  );
+  const combinedHeadValid = passResults.filter(
+    (p) => p.side === "head" && isValidCountedPass(p)
+  );
+
+  const initialBaseInsufficient = initialBaseValid.length < options.pairs;
+  const initialHeadInsufficient = initialHeadValid.length < options.pairs;
+  const combinedBaseInsufficient = combinedBaseValid.length < requiredPairs;
+  const combinedHeadInsufficient = combinedHeadValid.length < requiredPairs;
+
+  const initialAllCpuVerified =
+    initialBaseValid.length + initialHeadValid.length > 0 &&
+    [...initialBaseValid, ...initialHeadValid].every(
+      (p) => p.cpuThrottle.cpuThrottleVerified
+    );
+  const combinedAllCpuVerified =
+    combinedBaseValid.length + combinedHeadValid.length > 0 &&
+    [...combinedBaseValid, ...combinedHeadValid].every(
+      (p) => p.cpuThrottle.cpuThrottleVerified
+    );
+
+  const metricKeys = [
+    "lcpMs",
+    "fcpMs",
+    "tbtMs",
+    "totalTransferredKb",
+    "jsHeapPeakMb",
+    ...[...clickLabels].sort().map((label) => `clickToPaintMs.${label}`),
+  ];
+
+  const metrics = metricKeys.map((metric) =>
+    buildCompareMetricRow({
+      metric,
+      baseValues: initialBaseValid.map((p) => getPassMetricValue(p, metric)),
+      headValues: initialHeadValid.map((p) => getPassMetricValue(p, metric)),
+      lossRegime,
+      baseInsufficient: initialBaseInsufficient,
+      headInsufficient: initialHeadInsufficient,
+      allCpuThrottleVerified: initialAllCpuVerified,
+      combinedBaseValues: confirmOnFlagTriggered
+        ? combinedBaseValid.map((p) => getPassMetricValue(p, metric))
+        : undefined,
+      combinedHeadValues: confirmOnFlagTriggered
+        ? combinedHeadValid.map((p) => getPassMetricValue(p, metric))
+        : undefined,
+      combinedAllCpuThrottleVerified: confirmOnFlagTriggered
+        ? combinedAllCpuVerified
+        : undefined,
+      combinedBaseInsufficient: confirmOnFlagTriggered
+        ? combinedBaseInsufficient
+        : undefined,
+      combinedHeadInsufficient: confirmOnFlagTriggered
+        ? combinedHeadInsufficient
+        : undefined,
+    })
+  );
+
+  const overallVerdict = computeOverallVerdict({
+    lossRegime,
+    baseInsufficient: combinedBaseInsufficient,
+    headInsufficient: combinedHeadInsufficient,
+    metrics,
+  });
+
+  const inconclusiveReason =
+    overallVerdict === "INCONCLUSIVE"
+      ? `Insufficient valid passes: base=${combinedBaseValid.length}/${requiredPairs}, head=${combinedHeadValid.length}/${requiredPairs} (max retries per side: ${MAX_CPU_THROTTLE_RETRIES}).`
+      : null;
+
+  const warnings: string[] = [];
+  if (inconclusiveReason) {
+    warnings.push(`INCONCLUSIVE: ${inconclusiveReason}`);
+  }
+  if (lossRegime === "resilience") {
+    warnings.push(
+      `Resilience-only preset (packetLossPct=${preset.network.packetLossPct}% > ${COMPARE_LOW_LOSS_MAX_PCT}%): no regression verdicts emitted; inspect per-side min/median/max.`
+    );
+  } else if (lossRegime === "low") {
+    warnings.push(
+      `Low-loss preset (packetLossPct=${preset.network.packetLossPct}%): loss adds variance; rely on confirm-on-flag.`
+    );
+  }
+  if (sideState.base.retryCount > 0 || sideState.head.retryCount > 0) {
+    warnings.push(
+      `Replaced invalid passes due to CPU throttle verification/crash (base retries=${sideState.base.retryCount}, head retries=${sideState.head.retryCount}).`
+    );
+  }
+  if (!preset.provenance.verified) {
+    warnings.push(
+      `Preset "${preset.name}" uses unverified placeholder values (provenance.verified=false).`
+    );
+  }
+  if (shapingFallbackReason) {
+    warnings.push(
+      `Shaping mode "auto" fell back to cdp-emulation: ${shapingFallbackReason}`
+    );
+  }
+  warnings.push(...netemWarnings);
+  if (shapingProbe) {
+    warnings.push(...shapingProbe.warnings);
+  }
+  for (const pass of passResults) {
+    for (const w of pass.warnings) {
+      warnings.push(`${pass.side} attempt ${pass.attempt} (${pass.round}): ${w}`);
+    }
+  }
+
+  const environment = buildEnvironmentBlock({
+    preset,
+    presetOrigin,
+    presetPath,
+    shapingMethod: recordedShapingMethod,
+    shapingFallbackReason,
+    appliedLimits,
+    notApplied: recordedNotApplied,
+    shapingProbe,
+    chromiumVersion,
+    cpuBenchmark,
+    heapSampleIntervalMs: HEAP_SAMPLE_INTERVAL_MS,
+  });
+
+  const candidate: CompareResult = {
+    schemaVersion: 1,
+    timestamp: new Date().toISOString(),
+    lossRegime,
+    confirmOnFlagTriggered,
+    confirmExtraPairsRun,
+    overallVerdict,
+    inconclusiveReason,
+    ruleParameters: {
+      relativeThreshold: COMPARE_RELATIVE_THRESHOLD,
+      timeFloorMs: COMPARE_TIME_FLOOR_MS,
+      clickFloorMs: COMPARE_CLICK_FLOOR_MS,
+      transferFloorKb: COMPARE_TRANSFER_FLOOR_KB,
+      heapFloorMb: COMPARE_HEAP_FLOOR_MB,
+      confirmExtraPairs: COMPARE_CONFIRM_EXTRA_PAIRS,
+      maxConfirmExtraPairs: COMPARE_MAX_CONFIRM_EXTRA_PAIRS,
+      lowLossMaxPct: COMPARE_LOW_LOSS_MAX_PCT,
+      maxCpuThrottleRetriesPerSide: MAX_CPU_THROTTLE_RETRIES,
+    },
+    base: {
+      flowName: options.baseFlow.name,
+      stepCount: options.baseFlow.steps.length,
+      requiredPairs,
+      validPassCount: combinedBaseValid.length,
+      totalAttempts: sideState.base.totalAttempts,
+      cpuThrottleRetryCount: sideState.base.retryCount,
+      insufficientValidPasses: combinedBaseInsufficient,
+      allCpuThrottleVerified:
+        combinedBaseValid.length > 0 &&
+        combinedBaseValid.every((p) => p.cpuThrottle.cpuThrottleVerified),
+    },
+    head: {
+      flowName: options.headFlow.name,
+      stepCount: options.headFlow.steps.length,
+      requiredPairs,
+      validPassCount: combinedHeadValid.length,
+      totalAttempts: sideState.head.totalAttempts,
+      cpuThrottleRetryCount: sideState.head.retryCount,
+      insufficientValidPasses: combinedHeadInsufficient,
+      allCpuThrottleVerified:
+        combinedHeadValid.length > 0 &&
+        combinedHeadValid.every((p) => p.cpuThrottle.cpuThrottleVerified),
+    },
+    environment,
+    metrics,
+    passes: passResults,
+    warnings,
+  };
+
+  const validated = CompareResultSchema.parse(candidate);
+  writeFileSync(
+    join(outDir, "compare.json"),
+    `${JSON.stringify(validated, null, 2)}\n`,
+    "utf8"
+  );
+  writeFileSync(join(outDir, "compare.md"), formatCompareMarkdown(validated), "utf8");
+
+  return validated;
+}
