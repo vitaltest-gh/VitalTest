@@ -4,6 +4,7 @@ import { computeMedian } from "./compareCore.js";
 
 export const RESOURCE_DIFF_THRESHOLD_BYTES = 1024;
 export const RESOURCE_DIFF_MAX_ROWS = 10;
+export const SAME_SITE_ORIGIN_TOKEN = "(site)";
 
 export type ResourceDiffLabel = "new" | "removed" | "larger" | "smaller";
 
@@ -48,13 +49,18 @@ interface RawHarFile {
 }
 
 /**
- * Builds the grouping key `METHOD origin+path` with query string and fragment dropped.
+ * Builds the grouping key with query string and fragment dropped.
+ * When `documentOrigin` is provided and the request's origin equals it,
+ * the origin is normalized to `"(site)"` so base and head first-party assets
+ * match across different hosts (e.g. `base:8080` vs `head:8080`, prod vs preview,
+ * or `www` vs apex after redirect). Third-party origins stay distinct.
  * Returns null for non-network schemes (`blob:`, `data:`, `about:`, `file:`, `chrome-extension:`)
  * or malformed URLs.
  */
 export function buildResourceKey(
   rawUrl: string,
-  method: string = "GET"
+  method: string = "GET",
+  documentOrigin?: string | null
 ): { key: string; method: string; url: string } | null {
   const scheme = extractUrlScheme(rawUrl);
   if (!scheme || NON_NETWORK_SCHEMES.has(scheme)) {
@@ -63,7 +69,12 @@ export function buildResourceKey(
   try {
     const parsed = new URL(rawUrl);
     const normMethod = (method || "GET").toUpperCase();
-    const normalizedUrl = `${parsed.origin}${parsed.pathname}`;
+    const isSameSite =
+      typeof documentOrigin === "string" &&
+      documentOrigin.length > 0 &&
+      parsed.origin === documentOrigin;
+    const logicalOrigin = isSameSite ? SAME_SITE_ORIGIN_TOKEN : parsed.origin;
+    const normalizedUrl = `${logicalOrigin}${parsed.pathname}`;
     return {
       key: `${normMethod} ${normalizedUrl}`,
       method: normMethod,
@@ -83,11 +94,14 @@ export interface ParsedPassResourceMap {
  * Parses a single HAR file into per-key summed transfer bytes.
  * Skips non-network schemes and entries without a finite non-negative `_transferSize`.
  */
-export function parseHarResourceBytes(harPath: string): ParsedPassResourceMap | null {
+export function parseHarResourceBytes(
+  harPath: string,
+  documentOrigin?: string | null
+): ParsedPassResourceMap | null {
   try {
     const raw = JSON.parse(readFileSync(harPath, "utf8")) as RawHarFile;
     if (!Array.isArray(raw.log?.entries)) return null;
-    return parseHarEntriesResourceBytes(raw.log.entries);
+    return parseHarEntriesResourceBytes(raw.log.entries, documentOrigin);
   } catch {
     return null;
   }
@@ -97,7 +111,8 @@ export function parseHarResourceBytes(harPath: string): ParsedPassResourceMap | 
  * Pure entry-list parser (used directly by unit tests and `parseHarResourceBytes`).
  */
 export function parseHarEntriesResourceBytes(
-  entries: readonly RawHarEntry[]
+  entries: readonly RawHarEntry[],
+  documentOrigin?: string | null
 ): ParsedPassResourceMap {
   const bytesByKey = new Map<string, number>();
   const metaByKey = new Map<
@@ -111,7 +126,7 @@ export function parseHarEntriesResourceBytes(
       typeof entry.request?.method === "string" && entry.request.method.length > 0
         ? entry.request.method
         : "GET";
-    const keyInfo = buildResourceKey(rawUrl, method);
+    const keyInfo = buildResourceKey(rawUrl, method, documentOrigin);
     if (!keyInfo) continue;
 
     const transferSize = entry.response?._transferSize;
@@ -221,7 +236,8 @@ export function computeResourceDiffFromMaps(params: {
   });
 
   return {
-    keyRule: "method + origin + path (query string dropped)",
+    keyRule:
+      "method + path; the page's own origin is treated as the same site on both sides",
     thresholdKb: Number((thresholdBytes / 1024).toFixed(2)),
     maxRows,
     baseValidPasses: params.basePasses.length,
@@ -233,14 +249,28 @@ export function computeResourceDiffFromMaps(params: {
 export function computeResourceDiffFromHarFiles(params: {
   baseHarPaths: readonly string[];
   headHarPaths: readonly string[];
+  baseDocumentOrigin?: string | null;
+  headDocumentOrigin?: string | null;
+  baseDocumentOrigins?: readonly (string | null | undefined)[];
+  headDocumentOrigins?: readonly (string | null | undefined)[];
   thresholdBytes?: number;
   maxRows?: number;
 }): ResourceDiffResult {
   const basePasses = params.baseHarPaths
-    .map((p) => parseHarResourceBytes(p))
+    .map((p, i) =>
+      parseHarResourceBytes(
+        p,
+        params.baseDocumentOrigins?.[i] ?? params.baseDocumentOrigin
+      )
+    )
     .filter((m): m is ParsedPassResourceMap => m !== null);
   const headPasses = params.headHarPaths
-    .map((p) => parseHarResourceBytes(p))
+    .map((p, i) =>
+      parseHarResourceBytes(
+        p,
+        params.headDocumentOrigins?.[i] ?? params.headDocumentOrigin
+      )
+    )
     .filter((m): m is ParsedPassResourceMap => m !== null);
 
   return computeResourceDiffFromMaps({
