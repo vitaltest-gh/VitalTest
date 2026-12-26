@@ -187,11 +187,17 @@ Controlled experiment ([`scripts/cpu-throttle-experiment.ts`](./scripts/cpu-thro
 **1.3c — DONE: Verify real pipeline on GitHub-hosted runner**
 Two clean GitHub-hosted runner runs verified `sch_netem` + `ifb`, Docker + `tc netem`, teardown (`tc qdisc show`), and per-pass CPU verification via [`.github/workflows/runner-verification.yml`](./.github/workflows/runner-verification.yml) and [`scripts/summarize-results.ts`](./scripts/summarize-results.ts).
 
-**1.4 — CURRENT: flakiness harness + variance analysis**
-`scripts/flake-run.sh`, `scripts/flake-analyze.ts`, `scripts/flake-compare.ts`, and [`.github/workflows/flake-study.yml`](./.github/workflows/flake-study.yml) measure run-level median variance and ordered-pair false-alarm rates (relative-only and combined with `UNSTABLE_MIN_SPREAD_*` floors) across interleaved conditions (`c0-none`, `c1`–`c5`). Uses fixed-work `basic-heavy-work.json` (`?weight=heavy&cpu=work5`).
-Done: full GitHub Actions flake study runs; human reviews variance and false-alarm tables to choose presets safe for PR diffing. **Initial target (a guess, adjust with data):** LCP cv under ~10% on the fixture under netem in Docker. If not met, report it honestly and propose mitigations (more passes, CPU-benchmark normalization). Do not hide variance.
+**1.4 — DONE (study complete; findings recorded below): flakiness harness + sensitivity study (`1.4b`)**
+`scripts/flake-run.sh`, `scripts/flake-analyze.ts`, `scripts/flake-compare.ts`, `scripts/sensitivity-run.sh`, and `scripts/sensitivity-analyze.ts` with GitHub Actions workflows. Decisions and evidence recorded from the studies:
+- **Stored baselines from another job cannot give verdicts for CPU-bound metrics:** TBT was `805 ms` on a `Xeon 6973P-C` and `1208 ms` on an `EPYC 9V74` for the same code (a `1.5x` shift; probe baselines `62.75 ms` vs `85.8 ms`).
+- **Same-job paired measurement:** Therefore `BASE` and `HEAD` are measured in the **same job**, alternating in ABBA order.
+- **Preset verdict tiers:** Loss-free presets (rate+latency, optional jitter) are verdict-capable; `0.5–1%` loss presets are verdict-capable only with **confirm-on-flag**; `3%` loss presets are **resilience-only** (range shown, no verdict).
+- **Study limits:** Local deterministic fixture (best case); cross-job evidence is from `2` hardware samples (`Xeon 6973P-C` and `EPYC 9V74`).
 
-**1.5 — filmstrip**
+**1.5 — CURRENT: paired comparison engine (`vitaltest compare`)**
+CLI `vitaltest compare --base <url|flow> --head <url|flow> --preset|--preset-file <p> [--pairs 3] [--out dir] [--shaping auto|netem|cdp|none]` with ABBA scheduling, per-side warmup and CPU-throttle retry, initial-guess verdict rules in `compareConfig.ts`, confirm-on-flag (`+3` extra pairs), loss-regime gating (`loss-free` / `low` / `resilience`), `compare.json` + `compare.md`, and manual `aa-test.yml` / `ab-test.yml` validation workflows.
+
+**1.6 — filmstrip**
 Screencast frames via CDP, select the frame at or before each of 1/3/5/7/9s (screencast only emits on visual change), stitch with ffmpeg into one compressed image.
 Done: `filmstrip.webp` exists, has 5 frames, is small (target under ~300 KB), and frame selection is unit-tested.
 
@@ -202,4 +208,4 @@ A developer can point the CLI at a real multi-step flow, get trustworthy median 
 
 ## 9. Current focus
 
-**Step 1.3 DONE (network shaping only). Step 1.3b DONE (VM-specific instability confirmed; per-pass safeguard active). Step 1.3c DONE (two clean GitHub runner runs verified netem + teardown + CPU verification). Current: Step 1.4 (flakiness harness + variance analysis).** Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone". Next after Step 1.4: Step 1.5 (filmstrip).
+**Step 1.3 DONE (network shaping only). Step 1.3b DONE (VM-specific instability confirmed; per-pass safeguard active). Step 1.3c DONE (two clean GitHub runner runs verified netem + teardown + CPU verification). Step 1.4/1.4b studies complete (same-job ABBA paired design locked). Current: Step 1.5 (paired comparison engine `vitaltest compare`).** Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone". Next after Step 1.5: Step 1.6 (filmstrip).
