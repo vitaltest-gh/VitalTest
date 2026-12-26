@@ -239,8 +239,15 @@ Decisions recorded for Phase 2.2a:
   3. Run line leaked internal container hostnames (`http://base:8080/`, `http://head:8080/`), long SHAs, and raw `url:...` flow names.
   4. Shaping probe ran against the tiny target site (`~1 KB` HTML) instead of an independent `3 MB` sidecar probe container; orchestrator lacked collapsed per-phase timings and a `max-minutes` wall-clock cap.
 
-**2.2b — CURRENT: Comment correctness and clarity**
+**2.2b — DONE (dogfood PRs re-ran cleanly on GitHub; ~2 min 42 s each): Comment correctness and clarity**
 Fixes the four dogfood defects above (document-origin-normalized `resourceDiff`, `"Where the LCP change comes from"` LCP attribution block, clean Run line with linked short SHAs & static labels, independent `3 MB` shaping probe sidecar, collapsed per-phase timings, and `max-minutes` timeout cap). No GHCR image publishing yet.
+- **Dogfood re-run results on GitHub:** Both dogfood PRs re-ran with the 2.2b fixes, each taking about `2 min 42 s` total. A run without a confirm round took as long as one with it, suggesting fixed setup dominates runtime.
+
+**2.2c — CURRENT: Release engineering for a public Apache-2.0 repository**
+Decisions recorded:
+- Make the repository public under **Apache-2.0**.
+- Strategy notes (business model, ICP, pricing, speculative roadmap) should move out of the public repo (left intact in `CONTEXT.md` for owner review before deletion).
+- Produce workflows/docs only; no publishing to GHCR or tagging by the agent.
 
 **1.6 — filmstrip**
 Screencast frames via CDP, select the frame at or before each of 1/3/5/7/9s (screencast only emits on visual change), stitch with ffmpeg into one compressed image.
@@ -253,4 +260,4 @@ A developer can point the CLI at a real multi-step flow, get trustworthy median 
 
 ## 9. Current focus
 
-**Phase 1 DONE (1.1–1.5e verified; Step 1.6 filmstrip deferred). Current: Phase 2, Step 2.2b (comment correctness & clarity: origin-normalized `resourceDiff`, LCP attribution, Run line, independent probe sidecar, phase timings/`max-minutes`).** Because the paired design needs no stored baselines, Phase 3 (API/DB) is optional (history, API keys, billing). Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone".
+**Phase 1 DONE (1.1–1.5e verified; Step 1.6 filmstrip deferred). Current: Phase 2, Step 2.2c (release engineering for public Apache-2.0 repo: legal/community docs, esbuild Action bundle, GHCR release workflow, image digest pinning, container hardening, `RELEASING.md`).** Because the paired design needs no stored baselines, Phase 3 (API/DB) is optional (history, API keys, billing). Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone".
