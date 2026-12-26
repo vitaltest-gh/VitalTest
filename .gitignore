@@ -13,4 +13,4 @@ data/raw/
 __pycache__/
 *.pyc
 .venv/
-data/samples/
+data/samples/CONTEXT.md
