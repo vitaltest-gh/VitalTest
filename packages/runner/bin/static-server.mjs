@@ -117,6 +117,23 @@ export function resolveSafeStaticPath(rootDir, rawRequestUrl) {
   return fileReal;
 }
 
+export const PROBE_PATH = "/__vitaltest/probe.bin";
+export const PROBE_BYTES = 3 * 1024 * 1024; // 3 MiB deterministic incompressible binary
+
+let cachedProbeBuffer = null;
+function getProbeBuffer() {
+  if (cachedProbeBuffer) return cachedProbeBuffer;
+  const buf = Buffer.allocUnsafe(PROBE_BYTES);
+  // Deterministic LCG bytes (incompressible) matching fixtures/site style.
+  let state = 0x2468ace1 >>> 0;
+  for (let i = 0; i < PROBE_BYTES; i += 1) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    buf[i] = (state >>> 24) & 0xff;
+  }
+  cachedProbeBuffer = buf;
+  return buf;
+}
+
 export function createStaticServer(rootDir) {
   return http.createServer((req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD") {
@@ -125,7 +142,25 @@ export function createStaticServer(rootDir) {
       return;
     }
 
-    const filePath = resolveSafeStaticPath(rootDir, req.url ?? "/");
+    const reqUrl = req.url ?? "/";
+    const pathnameOnly = reqUrl.split("?")[0]?.split("#")[0] ?? "/";
+    if (pathnameOnly === PROBE_PATH) {
+      const buf = getProbeBuffer();
+      res.writeHead(200, {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(buf.byteLength),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      if (req.method === "HEAD") {
+        res.end();
+        return;
+      }
+      res.end(buf);
+      return;
+    }
+
+    const filePath = resolveSafeStaticPath(rootDir, reqUrl);
     if (!filePath) {
       res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("Not Found");

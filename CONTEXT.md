@@ -225,13 +225,22 @@ Adds exact two-sided Mann-Whitney U test on midranks (`separation.ts`), gates fi
 **2.1 — DONE: PR comment renderer (`apps/action`)**
 Pure `renderComment(compare, { showUrls })` (`<!-- vitaltest-pr-report -->` marker, human metric names, plain-word verdicts, `n/a` deltas for `INCONCLUSIVE`/`NO_VERDICT`, requested + effective CPU slowdown, `unlimited` limits label, `Flags at` column, run context with query redaction, `"What changed in requests"` HAR diff table, 5-part LCP breakdown docs incl. `requestQueueMs`, plain-language provenance + verbatim TRAI attribution, 60,000-char size guard), idempotent `upsertComment()` with pagination, foreign-comment protection, 403 fork fallback, and secret redaction, plus 6 golden `.md` files.
 
-**2.2a — CURRENT: Composite Action, static-dir mode, header security, and dogfood workflow**
+**2.2a — DONE (dogfood PRs verified on GitHub; 4 defects tracked in 2.2b): Composite Action, static-dir mode, header security, and dogfood workflow**
 Decisions recorded for Phase 2.2a:
 - **Advisory only:** never hard-blocks merges; errors post a neutral `"VitalTest could not run: <redacted reason>"` comment and exit `0`.
 - **No shell interpolation of inputs:** composite `apps/action/action.yml` passes every input via `env:` only (no `${{ }}` for inputs inside any `run:` block), and `run-action.ts` invokes processes with argument arrays only (never a shell string).
 - **Never `--network host`:** always creates an isolated per-run Docker bridge network (cleaned up in `finally` and on `SIGINT`/`SIGTERM`).
 - **Header security:** headers are injected via Playwright only for origins listed in `header-origins` (default: base & head origins), passed into Docker via a `0600` temp env-file (never CLI args, never echoed), masked with `::add-mask::`, and redacted across HARs (immediately after `context.close()`, before `invalid/` move or upload), `compare-error.json`, logs, and comments.
 - **No GHCR publishing, no API/DB in Step 2.2a.**
+- **Dogfood PR results on GitHub (`demo-pr.yml`):** Both dogfood PRs ran cleanly on `ubuntu-latest` with `netem`, effective CPU `4.2–4.3x`, `0` invalid passes. PR with `+300 KB` image flagged bytes and LCP and named `extra-banner.bmp` in the request table; text-only PR reported no significant change.
+- **Four defects observed on dogfood PRs (tracked in Step 2.2b):**
+  1. `resourceDiff` keyed on raw origin, so static mode `http://base:8080` vs `http://head:8080` reported replaced/changed assets as `removed` + `new` instead of matching the page's own origin across both sides.
+  2. No summary block explaining which LCP sub-parts drove a flagged LCP change (`"Where the LCP change comes from"`).
+  3. Run line leaked internal container hostnames (`http://base:8080/`, `http://head:8080/`), long SHAs, and raw `url:...` flow names.
+  4. Shaping probe ran against the tiny target site (`~1 KB` HTML) instead of an independent `3 MB` sidecar probe container; orchestrator lacked collapsed per-phase timings and a `max-minutes` wall-clock cap.
+
+**2.2b — CURRENT: Comment correctness and clarity**
+Fixes the four dogfood defects above (document-origin-normalized `resourceDiff`, `"Where the LCP change comes from"` LCP attribution block, clean Run line with linked short SHAs & static labels, independent `3 MB` shaping probe sidecar, collapsed per-phase timings, and `max-minutes` timeout cap). No GHCR image publishing yet.
 
 **1.6 — filmstrip**
 Screencast frames via CDP, select the frame at or before each of 1/3/5/7/9s (screencast only emits on visual change), stitch with ffmpeg into one compressed image.
@@ -244,4 +253,4 @@ A developer can point the CLI at a real multi-step flow, get trustworthy median 
 
 ## 9. Current focus
 
-**Phase 1 DONE (1.1–1.5e verified; Step 1.6 filmstrip deferred). Current: Phase 2, Step 2.2a (`apps/action` composite Action, static-dir mode, header security, dogfood workflow).** Because the paired design needs no stored baselines, Phase 3 (API/DB) is optional (history, API keys, billing). Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone".
+**Phase 1 DONE (1.1–1.5e verified; Step 1.6 filmstrip deferred). Current: Phase 2, Step 2.2b (comment correctness & clarity: origin-normalized `resourceDiff`, LCP attribution, Run line, independent probe sidecar, phase timings/`max-minutes`).** Because the paired design needs no stored baselines, Phase 3 (API/DB) is optional (history, API keys, billing). Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone".

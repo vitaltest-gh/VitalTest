@@ -37,8 +37,10 @@ import { renderComment, REPORT_MARKER, type CompareResultInput } from "./render.
 
 export const RUNNER_IMAGE = "vitaltest-runner:1.65.2";
 const STATIC_PORT = 8080;
+const PROBE_PATH = "/__vitaltest/probe.bin";
 const STATIC_READY_TIMEOUT_MS = 30_000;
 const STATIC_READY_POLL_MS = 250;
+const DEFAULT_MAX_MINUTES = 20;
 
 const HttpUrlSchema = z.string().refine(
   (value) => {
@@ -93,6 +95,10 @@ export function redactActionText(
     /([?&](?:[^=&\s]*(?:key|token|secret|auth|sig|signature|password)[^=&\s]*)=)([^&#\s"'<>)]*)/gi,
     "$1REDACTED"
   );
+  out = out.replaceAll(
+    /((?:^|[\s;,])(?:key|token|secret|auth|sig|signature|password)\s*[=:]\s*)([^\s"'<>),;]+)/gi,
+    "$1[REDACTED]"
+  );
   return out;
 }
 
@@ -106,6 +112,7 @@ const RawEnvSchema = z.strictObject({
   presetFile: z.string().optional(),
   pairs: z.coerce.number().int().min(1).max(100),
   shaping: z.enum(["auto", "netem", "cdp", "none"]),
+  maxMinutes: z.coerce.number().finite().positive().max(240),
   headersRaw: z.string().optional(),
   headerOriginsRaw: z.string().optional(),
   githubToken: z.string().optional(),
@@ -130,6 +137,7 @@ export interface ParsedActionInputs {
   presetFile?: string;
   pairs: number;
   shaping: "auto" | "netem" | "cdp" | "none";
+  maxMinutes: number;
   headers: Record<string, string>;
   headerOrigins: string[];
   githubToken: string;
@@ -204,6 +212,7 @@ export function parseActionInputs(
     presetFile: emptyToUndefined(env.INPUT_PRESET_FILE),
     pairs: emptyToUndefined(env.INPUT_PAIRS) ?? "3",
     shaping: emptyToUndefined(env.INPUT_SHAPING) ?? "auto",
+    maxMinutes: emptyToUndefined(env.INPUT_MAX_MINUTES) ?? String(DEFAULT_MAX_MINUTES),
     headersRaw: env.INPUT_HEADERS,
     headerOriginsRaw: emptyToUndefined(env.INPUT_HEADER_ORIGINS),
     githubToken: env.INPUT_GITHUB_TOKEN ?? env.GITHUB_TOKEN ?? "",
@@ -289,6 +298,7 @@ export function parseActionInputs(
       presetFile: parsed.presetFile,
       pairs: parsed.pairs,
       shaping: parsed.shaping,
+      maxMinutes: parsed.maxMinutes,
       headers,
       headerOrigins,
       githubToken: parsed.githubToken ?? "",
@@ -313,12 +323,13 @@ export interface SpawnResult {
   status: number;
   stdout: string;
   stderr: string;
+  timedOut?: boolean;
 }
 
 export type SpawnFn = (
   command: string,
   args: readonly string[],
-  opts?: { cwd?: string; env?: NodeJS.ProcessEnv }
+  opts?: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }
 ) => Promise<SpawnResult>;
 
 export const defaultSpawn: SpawnFn = (command, args, opts) =>
@@ -331,15 +342,28 @@ export const defaultSpawn: SpawnFn = (command, args, opts) =>
     });
     let stdout = "";
     let stderr = "";
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (opts?.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs)) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGTERM");
+        setTimeout(() => child.kill("SIGKILL"), 3_000).unref();
+      }, Math.max(0, opts.timeoutMs));
+    }
     child.stdout.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
     });
     child.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
     });
-    child.on("error", rejectPromise);
+    child.on("error", (err) => {
+      if (timer) clearTimeout(timer);
+      rejectPromise(err);
+    });
     child.on("close", (code) => {
-      resolvePromise({ status: code ?? 1, stdout, stderr });
+      if (timer) clearTimeout(timer);
+      resolvePromise({ status: code ?? 1, stdout, stderr, timedOut });
     });
   });
 
@@ -363,7 +387,31 @@ function formatNeutralErrorComment(
     redactActionText(rawReason, secretValues)
       .split(/\r?\n/)[0]
       ?.trim() || "unexpected error";
-  return `${REPORT_MARKER}\n\n## VitalTest could not run\n\nVitalTest could not run: ${safeReason}\n\n_Advisory only — this check exited 0 so it does not block merging._\n`;
+  const body = safeReason.startsWith("VitalTest could not ")
+    ? safeReason
+    : `VitalTest could not run: ${safeReason}`;
+  return `${REPORT_MARKER}\n\n## VitalTest could not run\n\n${body}\n\n_Advisory only — this check exited 0 so it does not block merging._\n`;
+}
+
+function formatPhaseTimingsSummary(
+  timingsMs: Record<string, number | undefined>
+): string {
+  const rows = Object.entries(timingsMs)
+    .filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1]))
+    .map(([label, ms]) => `| ${label} | ${(ms / 1000).toFixed(1)} s |`);
+  if (rows.length === 0) return "";
+  return [
+    "",
+    "<details>",
+    "<summary>Phase timings</summary>",
+    "",
+    "| Phase | Duration |",
+    "|---|---:|",
+    ...rows,
+    "",
+    "</details>",
+    "",
+  ].join("\n");
 }
 
 function readPresetLimits(
@@ -433,6 +481,7 @@ export interface RunActionDeps {
   writeSummary?: (markdown: string) => void;
   setOutput?: (name: string, value: string) => void;
   logger?: (line: string) => void;
+  nowFn?: () => number;
   runId?: string;
   readyTimeoutMs?: number;
   readyPollMs?: number;
@@ -451,6 +500,7 @@ export async function runActionOrchestrator(
   deps: RunActionDeps
 ): Promise<RunActionResult> {
   const spawnFn = deps.spawnFn ?? defaultSpawn;
+  const nowFn = deps.nowFn ?? (() => Date.now());
   const maskSecret = deps.maskSecret ?? ((v: string) => core.setSecret(v));
   const setOutput = deps.setOutput ?? ((k: string, v: string) => core.setOutput(k, v));
   const rawLog = deps.logger ?? ((line: string) => console.log(line));
@@ -465,6 +515,18 @@ export async function runActionOrchestrator(
 
   const secretValues: string[] = [];
   const log = (line: string) => rawLog(redactActionText(line, secretValues));
+  const startWallMs = nowFn();
+  const phaseTimingsMs: Record<string, number | undefined> = {};
+  let maxMinutesLimit = DEFAULT_MAX_MINUTES;
+  const assertWithinBudget = (phaseName: string) => {
+    const elapsedMs = nowFn() - startWallMs;
+    if (elapsedMs >= maxMinutesLimit * 60_000) {
+      throw new Error(
+        `VitalTest could not finish within ${maxMinutesLimit} minutes (exceeded during ${phaseName}).`
+      );
+    }
+    return Math.max(1, maxMinutesLimit * 60_000 - elapsedMs);
+  };
 
   // Mask token immediately before any parsing could throw or log.
   const initialToken = deps.env.INPUT_GITHUB_TOKEN ?? deps.env.GITHUB_TOKEN ?? "";
@@ -474,7 +536,7 @@ export async function runActionOrchestrator(
   }
 
   const outDir = resolve(
-    deps.outDir ?? join(deps.cwd, "out", `vitaltest-${deps.runId ?? Date.now()}`)
+    deps.outDir ?? join(deps.cwd, "out", `vitaltest-${deps.runId ?? nowFn()}`)
   );
   mkdirSync(outDir, { recursive: true });
   setOutput("out-dir", outDir);
@@ -483,10 +545,12 @@ export async function runActionOrchestrator(
   const networkName = `vitaltest-${runId}`;
   const baseContainer = `vitaltest-base-${runId}`;
   const headContainer = `vitaltest-head-${runId}`;
+  const probeContainer = `vitaltest-probe-${runId}`;
   const runnerContainer = `vitaltest-runner-${runId}`;
   let networkCreated = false;
   let baseStarted = false;
   let headStarted = false;
+  let probeStarted = false;
   let runnerStarted = false;
   let tempEnvDir: string | null = null;
   let prNumber: number | undefined;
@@ -569,6 +633,10 @@ export async function runActionOrchestrator(
       await spawnFn("docker", ["rm", "-f", headContainer]).catch(() => {});
       headStarted = false;
     }
+    if (probeStarted) {
+      await spawnFn("docker", ["rm", "-f", probeContainer]).catch(() => {});
+      probeStarted = false;
+    }
     if (networkCreated) {
       await spawnFn("docker", ["network", "rm", networkName]).catch(() => {});
       networkCreated = false;
@@ -590,6 +658,7 @@ export async function runActionOrchestrator(
   try {
     const parsed = parseActionInputs(deps.env);
     const inputs = parsed.inputs;
+    maxMinutesLimit = inputs.maxMinutes;
     prNumber = parsed.prNumber;
     shouldComment = inputs.comment;
     dryRun = inputs.dryRun;
@@ -635,6 +704,8 @@ export async function runActionOrchestrator(
     }
 
     // Build runner image from the action's own files (github.action_path/../..).
+    assertWithinBudget("build");
+    const tBuild = nowFn();
     const buildRes = await spawnFn("docker", [
       "build",
       "-f",
@@ -643,6 +714,7 @@ export async function runActionOrchestrator(
       RUNNER_IMAGE,
       deps.actionRoot,
     ]);
+    phaseTimingsMs["build"] = nowFn() - tBuild;
     if (buildRes.status !== 0) {
       throw new Error(
         `docker build failed (exit ${buildRes.status}): ${buildRes.stderr || buildRes.stdout}`
@@ -650,13 +722,65 @@ export async function runActionOrchestrator(
     }
 
     // Create isolated per-run Docker bridge network (NEVER --network host).
+    assertWithinBudget("network");
+    const tNet = nowFn();
     const netRes = await spawnFn("docker", ["network", "create", networkName]);
+    phaseTimingsMs["network"] = nowFn() - tNet;
     if (netRes.status !== 0) {
       throw new Error(
         `docker network create failed (exit ${netRes.status}): ${netRes.stderr || netRes.stdout}`
       );
     }
     networkCreated = true;
+
+    const waitReady = async (name: string, path: string, method: "GET" | "HEAD" = "GET") => {
+      const timeoutMs = deps.readyTimeoutMs ?? STATIC_READY_TIMEOUT_MS;
+      const pollMs = deps.readyPollMs ?? STATIC_READY_POLL_MS;
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const check = await spawnFn("docker", [
+          "exec",
+          name,
+          "node",
+          "-e",
+          `fetch("http://127.0.0.1:${STATIC_PORT}${path}",{method:"${method}"}).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))`,
+        ]);
+        if (check.status === 0) return;
+        await new Promise((r) => setTimeout(r, pollMs));
+      }
+      throw new Error(`Container ${name} (${path}) did not return HTTP 200 within ${timeoutMs}ms.`);
+    };
+
+    // Start independent 3 MB shaping probe sidecar on the same isolated network.
+    const tReady = nowFn();
+    const probeStartRes = await spawnFn("docker", [
+      "run",
+      "-d",
+      "--name",
+      probeContainer,
+      "--network",
+      networkName,
+      "--network-alias",
+      "probe",
+      "--entrypoint",
+      "node",
+      RUNNER_IMAGE,
+      "packages/runner/bin/static-server.mjs",
+      "--dir",
+      "/tmp",
+      "--host",
+      "0.0.0.0",
+      "--port",
+      String(STATIC_PORT),
+    ]);
+    if (probeStartRes.status !== 0) {
+      throw new Error(
+        `Failed to start shaping probe sidecar (exit ${probeStartRes.status}): ${probeStartRes.stderr || probeStartRes.stdout}`
+      );
+    }
+    probeStarted = true;
+    await waitReady(probeContainer, PROBE_PATH, "HEAD");
+    const sidecarProbeUrl = `http://probe:${STATIC_PORT}${PROBE_PATH}`;
 
     let baseTarget: string;
     let headTarget: string;
@@ -710,26 +834,8 @@ export async function runActionOrchestrator(
       await startStatic(headContainer, "head", headDirAbs);
       headStarted = true;
 
-      const waitReady = async (name: string) => {
-        const timeoutMs = deps.readyTimeoutMs ?? STATIC_READY_TIMEOUT_MS;
-        const pollMs = deps.readyPollMs ?? STATIC_READY_POLL_MS;
-        const deadline = Date.now() + timeoutMs;
-        while (Date.now() < deadline) {
-          const check = await spawnFn("docker", [
-            "exec",
-            name,
-            "node",
-            "-e",
-            `fetch("http://127.0.0.1:${STATIC_PORT}/").then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))`,
-          ]);
-          if (check.status === 0) return;
-          await new Promise((r) => setTimeout(r, pollMs));
-        }
-        throw new Error(`Static server container ${name} did not return HTTP 200 within ${timeoutMs}ms.`);
-      };
-
-      await waitReady(baseContainer);
-      await waitReady(headContainer);
+      await waitReady(baseContainer, "/");
+      await waitReady(headContainer, "/");
 
       baseTarget = `http://base:${STATIC_PORT}/`;
       headTarget = `http://head:${STATIC_PORT}/`;
@@ -737,6 +843,7 @@ export async function runActionOrchestrator(
       baseTarget = inputs.baseUrl!;
       headTarget = inputs.headUrl!;
     }
+    phaseTimingsMs["readiness"] = nowFn() - tReady;
 
     const limits = readPresetLimits(
       inputs.preset,
@@ -760,7 +867,28 @@ export async function runActionOrchestrator(
       String(limits.cpus),
       "-v",
       `${outDir}:/app/out`,
+      "-e",
+      `VITALTEST_PROBE_URL=${sidecarProbeUrl}`,
     ];
+
+    if (inputs.mode === "static") {
+      const shortSha = (ref: string | undefined) =>
+        ref && /^[0-9a-f]{7,40}$/i.test(ref.trim()) ? ref.trim().slice(0, 7) : ref?.trim();
+      const baseShort = shortSha(inputs.baseRef);
+      const headShort = shortSha(inputs.headRef);
+      dockerArgs.push(
+        "-e",
+        `VITALTEST_BASE_LABEL=${baseShort ? `static build of ${baseShort}` : "static build (base)"}`,
+        "-e",
+        `VITALTEST_HEAD_LABEL=${headShort ? `static build of ${headShort}` : "static build (head)"}`
+      );
+    }
+    if (deps.env.GITHUB_SERVER_URL && deps.env.GITHUB_REPOSITORY) {
+      dockerArgs.push(
+        "-e",
+        `VITALTEST_REPO_URL=${deps.env.GITHUB_SERVER_URL}/${deps.env.GITHUB_REPOSITORY}`
+      );
+    }
 
     if (Object.keys(inputs.headers).length > 0) {
       tempEnvDir = mkdtempSync(join(tmpdir(), "vitaltest-env-"));
@@ -820,10 +948,21 @@ export async function runActionOrchestrator(
     if (inputs.headRef) dockerArgs.push("--head-ref", inputs.headRef);
     if (inputs.runUrl) dockerArgs.push("--run-url", inputs.runUrl);
 
+    const remainingForRunnerMs = assertWithinBudget("runner");
+    const tRunner = nowFn();
     runnerStarted = true;
-    const runRes = await spawnFn("docker", dockerArgs);
+    const runRes = await spawnFn("docker", dockerArgs, {
+      timeoutMs: remainingForRunnerMs,
+    });
+    phaseTimingsMs["runner"] = nowFn() - tRunner;
     if (runRes.stdout) log(runRes.stdout.trimEnd());
     if (runRes.stderr) log(runRes.stderr.trimEnd());
+
+    if (runRes.timedOut || nowFn() - startWallMs >= maxMinutesLimit * 60_000) {
+      throw new Error(
+        `VitalTest could not finish within ${maxMinutesLimit} minutes.`
+      );
+    }
 
     const compareJsonPath = join(outDir, "compare.json");
     if (!existsSync(compareJsonPath)) {
@@ -832,11 +971,32 @@ export async function runActionOrchestrator(
       );
     }
 
+    const tRender = nowFn();
     const compare = JSON.parse(readFileSync(compareJsonPath, "utf8")) as CompareResultInput;
+    if (compare.phaseTimings) {
+      if (compare.phaseTimings.shapingMs !== undefined) {
+        phaseTimingsMs["runner:shaping"] = compare.phaseTimings.shapingMs;
+      }
+      if (compare.phaseTimings.probeMs !== undefined) {
+        phaseTimingsMs["runner:probe"] = compare.phaseTimings.probeMs;
+      }
+      if (compare.phaseTimings.warmupMs !== undefined) {
+        phaseTimingsMs["runner:warmup"] = compare.phaseTimings.warmupMs;
+      }
+      if (compare.phaseTimings.passesMs !== undefined) {
+        phaseTimingsMs["runner:passes"] = compare.phaseTimings.passesMs;
+      }
+      if (compare.phaseTimings.confirmMs !== undefined) {
+        phaseTimingsMs["runner:confirm"] = compare.phaseTimings.confirmMs;
+      }
+    }
     const markdown = renderComment(compare, { showUrls: inputs.showUrls });
     writeFileSync(join(outDir, "comment.md"), markdown, "utf8");
+    phaseTimingsMs["render"] = nowFn() - tRender;
+    phaseTimingsMs["total"] = nowFn() - startWallMs;
 
     const commentUrl = await publishReport(markdown);
+    writeSummary(formatPhaseTimingsSummary(phaseTimingsMs));
     setOutput("verdict", compare.overallVerdict);
     if (commentUrl) setOutput("comment-url", commentUrl);
 
@@ -851,6 +1011,7 @@ export async function runActionOrchestrator(
     const rawMsg = formatErrorReason(error);
     const neutralMd = formatNeutralErrorComment(rawMsg, secretValues);
     const safeError = redactActionText(rawMsg, secretValues);
+    phaseTimingsMs["total"] = nowFn() - startWallMs;
     writeFileSync(join(outDir, "comment.md"), neutralMd, "utf8");
     const commentUrl = await publishReport(neutralMd).catch((postErr) => {
       log(
@@ -858,6 +1019,7 @@ export async function runActionOrchestrator(
       );
       return null;
     });
+    writeSummary(formatPhaseTimingsSummary(phaseTimingsMs));
     setOutput("verdict", "ERROR");
     if (commentUrl) setOutput("comment-url", commentUrl);
     // Advisory only: exit 0 on any error after posting/writing the neutral report.

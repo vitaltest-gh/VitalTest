@@ -9,6 +9,7 @@ const MIN_THROUGHPUT_PROBE_BYTES = 10_000;
 
 export interface ShapingProbeResult {
   probeTarget: string;
+  probeSource?: "sidecar" | "target-fallback";
   downloadProbeUrl: string | null;
   baselineRttMs: number | null;
   shapedRttMs: number | null;
@@ -144,14 +145,20 @@ export interface DownloadProbeMeasurement {
  */
 export async function measureDownloadThroughput(
   targetUrl: string,
-  timeoutMs: number = SHAPING_PROBE_TIMEOUT_MS * 3
+  timeoutMs: number = SHAPING_PROBE_TIMEOUT_MS * 3,
+  probeUrlOverride?: string | null
 ): Promise<DownloadProbeMeasurement> {
-  const target = new URL(targetUrl);
-  const candidateUrls = [
-    new URL("/assets/probe.bin", target.origin).toString(),
-    new URL("/assets/hero.bmp?weight=heavy", target.origin).toString(),
-    targetUrl,
-  ];
+  const candidateUrls: string[] = [];
+  if (probeUrlOverride && probeUrlOverride.trim().length > 0) {
+    candidateUrls.push(probeUrlOverride.trim());
+  } else {
+    const target = new URL(targetUrl);
+    candidateUrls.push(
+      new URL("/assets/probe.bin", target.origin).toString(),
+      new URL("/assets/hero.bmp?weight=heavy", target.origin).toString(),
+      targetUrl
+    );
+  }
 
   for (const url of candidateUrls) {
     const controller = new AbortController();

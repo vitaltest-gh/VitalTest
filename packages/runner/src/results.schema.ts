@@ -90,6 +90,7 @@ export const PassResultSchema = z.strictObject({
   ignoredInFlight: z.record(z.string(), z.number().int().min(0)).optional(),
   inFlightRequests: z.array(z.string()).optional(),
   documentStatus: z.number().int().min(100).max(599).nullable().optional(),
+  documentOrigin: z.string().nullable().optional(),
   requestCount: z.number().int().min(0).optional(),
   harPath: z.string(),
   cpuThrottle: CpuThrottleInfoSchema,
@@ -113,6 +114,7 @@ export const AppliedLimitsSchema = z.strictObject({
 
 export const ShapingProbeSchema = z.strictObject({
   probeTarget: z.string(),
+  probeSource: z.enum(["sidecar", "target-fallback"]).optional(),
   downloadProbeUrl: z.string().nullable(),
   baselineRttMs: z.number().min(0).nullable(),
   shapedRttMs: z.number().min(0).nullable(),

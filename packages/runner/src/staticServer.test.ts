@@ -73,5 +73,11 @@ describe("static-server path traversal protection & MIME types", () => {
 
     const listing = await fetch(`${baseUrl}/empty-dir/`);
     expect(listing.status).toBe(404);
+
+    const probeHead = await fetch(`${baseUrl}/__vitaltest/probe.bin`, { method: "HEAD" });
+    expect(probeHead.status).toBe(200);
+    expect(probeHead.headers.get("content-type")).toBe("application/octet-stream");
+    expect(probeHead.headers.get("content-length")).toBe(String(3 * 1024 * 1024));
+    expect(probeHead.headers.get("content-encoding")).toBeNull();
   });
 });

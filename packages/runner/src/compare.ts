@@ -112,32 +112,46 @@ function buildCompareContext(options: {
 }) {
   const envBaseRef = process.env.VITALTEST_BASE_REF?.trim() || undefined;
   const envHeadRef = process.env.VITALTEST_HEAD_REF?.trim() || undefined;
+  const envBaseLabel = process.env.VITALTEST_BASE_LABEL?.trim() || undefined;
+  const envHeadLabel = process.env.VITALTEST_HEAD_LABEL?.trim() || undefined;
   const envRunUrl = process.env.VITALTEST_RUN_URL?.trim() || undefined;
+  const envRepoUrl = process.env.VITALTEST_REPO_URL?.trim() || undefined;
   const ghRunUrl =
     process.env.GITHUB_SERVER_URL &&
     process.env.GITHUB_REPOSITORY &&
     process.env.GITHUB_RUN_ID
       ? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
       : undefined;
+  const ghRepoUrl =
+    process.env.GITHUB_SERVER_URL && process.env.GITHUB_REPOSITORY
+      ? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}`
+      : undefined;
 
   const baseRef = options.baseRef?.trim() || envBaseRef;
   const headRef = options.headRef?.trim() || envHeadRef;
   const runUrl = options.runUrl?.trim() || envRunUrl || ghRunUrl;
+  const repoUrl = envRepoUrl || ghRepoUrl;
 
   const ctx: {
     baseUrl?: string;
     headUrl?: string;
+    baseLabel?: string;
+    headLabel?: string;
     baseRef?: string;
     headRef?: string;
     flowName?: string;
     runUrl?: string;
+    repoUrl?: string;
   } = {};
   if (options.baseUrl) ctx.baseUrl = options.baseUrl;
   if (options.headUrl) ctx.headUrl = options.headUrl;
+  if (envBaseLabel) ctx.baseLabel = envBaseLabel;
+  if (envHeadLabel) ctx.headLabel = envHeadLabel;
   if (baseRef) ctx.baseRef = baseRef;
   if (headRef) ctx.headRef = headRef;
   if (options.flowName) ctx.flowName = options.flowName;
   if (runUrl) ctx.runUrl = runUrl;
+  if (repoUrl) ctx.repoUrl = repoUrl;
   return Object.keys(ctx).length > 0 ? ctx : undefined;
 }
 
@@ -243,7 +257,12 @@ export async function compareVitaltest(
       : new Set<string>();
   const redactText = (text: string) =>
     redactSecretsText(text, extraHeaderSecretValues);
-  const probeTarget = baseFirstGotoUrl ? parseProbeTarget(baseFirstGotoUrl) : null;
+  const probeUrlOverride = process.env.VITALTEST_PROBE_URL?.trim() || null;
+  const probeSource: "sidecar" | "target-fallback" = probeUrlOverride
+    ? "sidecar"
+    : "target-fallback";
+  const effectiveProbeUrl = probeUrlOverride ?? baseFirstGotoUrl;
+  const probeTarget = effectiveProbeUrl ? parseProbeTarget(effectiveProbeUrl) : null;
 
   let baselineRttMs: number | null = null;
   if (probeTarget) {
@@ -253,6 +272,15 @@ export async function compareVitaltest(
       SHAPING_PROBE_RTT_RUNS
     );
   }
+
+  const phaseTimings: {
+    shapingMs?: number;
+    probeMs?: number;
+    warmupMs?: number;
+    passesMs?: number;
+    confirmMs?: number;
+    finalizeMs?: number;
+  } = {};
 
   let netemHandle: NetemHandle | null = null;
   const netemWarnings: string[] = [];
@@ -324,6 +352,7 @@ export async function compareVitaltest(
   try {
     if (effectiveMode === "netem") {
       phase = "shaping";
+      const tShaping = Date.now();
       process.once("SIGINT", onSigint);
       process.once("SIGTERM", onSigterm);
       netemHandle = await applyNetemShaping(preset, {
@@ -331,12 +360,19 @@ export async function compareVitaltest(
         targetHostname: probeTarget?.host,
       });
       netemWarnings.push(...netemHandle.plan.warnings);
+      phaseTimings.shapingMs = Date.now() - tShaping;
     }
 
     phase = "probe";
+    const tProbe = Date.now();
 
-    if (probeTarget && baseFirstGotoUrl) {
+    if (probeTarget && effectiveProbeUrl) {
       const probeWarnings: string[] = [];
+      if (probeSource === "target-fallback") {
+        probeWarnings.push(
+          "No VITALTEST_PROBE_URL sidecar configured; shaping probe fell back to the target URL."
+        );
+      }
       let shapedRttMs: number | null = null;
       let rttDeltaPct: number | null = null;
       let achievedDownloadKbps: number | null = null;
@@ -359,7 +395,11 @@ export async function compareVitaltest(
           probeWarnings.push(rttEval.warning);
         }
 
-        const dl = await measureDownloadThroughput(baseFirstGotoUrl);
+        const dl = await measureDownloadThroughput(
+          effectiveProbeUrl,
+          undefined,
+          probeUrlOverride
+        );
         downloadProbeUrl = dl.url;
         downloadProbeBytes = dl.bytes;
         achievedDownloadKbps = dl.achievedDownloadKbps;
@@ -367,7 +407,11 @@ export async function compareVitaltest(
           probeWarnings.push(dl.warning);
         }
       } else if (effectiveMode === "none") {
-        const dl = await measureDownloadThroughput(baseFirstGotoUrl);
+        const dl = await measureDownloadThroughput(
+          effectiveProbeUrl,
+          undefined,
+          probeUrlOverride
+        );
         downloadProbeUrl = dl.url;
         downloadProbeBytes = dl.bytes;
         achievedDownloadKbps = dl.achievedDownloadKbps;
@@ -382,6 +426,7 @@ export async function compareVitaltest(
 
       shapingProbe = {
         probeTarget: `${probeTarget.host}:${probeTarget.port}`,
+        probeSource,
         downloadProbeUrl,
         baselineRttMs,
         shapedRttMs,
@@ -393,6 +438,7 @@ export async function compareVitaltest(
         warnings: probeWarnings,
       };
     }
+    phaseTimings.probeMs = Date.now() - tProbe;
 
     browser = await chromium.launch({ headless: true });
     chromiumVersion = browser.version();
@@ -407,9 +453,10 @@ export async function compareVitaltest(
       clickToPaintMs: Record<string, number | null>,
       passWarnings: string[],
       onFirstGoto?: () => Promise<void>
-    ): Promise<{ documentStatus: number | null }> => {
+    ): Promise<{ documentStatus: number | null; documentOrigin: string | null }> => {
       let ranFirstGoto = false;
       let documentStatus: number | null = null;
+      let documentOrigin: string | null = null;
       for (const step of flow.steps) {
         if (step.type === "goto") {
           const response = await page.goto(step.url, {
@@ -419,6 +466,12 @@ export async function compareVitaltest(
           if (!ranFirstGoto) {
             ranFirstGoto = true;
             documentStatus = response ? response.status() : null;
+            const finalUrl = response ? response.url() : page.url();
+            try {
+              documentOrigin = new URL(finalUrl).origin;
+            } catch {
+              documentOrigin = null;
+            }
             if (onFirstGoto) {
               await onFirstGoto();
             }
@@ -448,7 +501,7 @@ export async function compareVitaltest(
           }
         }
       }
-      return { documentStatus };
+      return { documentStatus, documentOrigin };
     };
 
     const applyActiveShaping = async (cdp: CDPSession) => {
@@ -479,6 +532,7 @@ export async function compareVitaltest(
 
     // One discarded warmup pass per side (base, then head) on the warm browser process.
     phase = "warmup";
+    const tWarmup = Date.now();
     for (const side of ["base", "head"] as const) {
       currentSide = side;
       currentAttempt = 0;
@@ -504,6 +558,7 @@ export async function compareVitaltest(
         await context.close();
       }
     }
+    phaseTimings.warmupMs = Date.now() - tWarmup;
 
     const runVerifiedSlot = async (
       side: CompareSide,
@@ -686,6 +741,7 @@ export async function compareVitaltest(
             ignoredInFlight,
             inFlightRequests,
             documentStatus: flowMeta.documentStatus,
+            documentOrigin: flowMeta.documentOrigin,
             requestCount: nodeMetrics.requestCount,
             harPath: recordedHarPath,
             cpuThrottle,
@@ -782,6 +838,7 @@ export async function compareVitaltest(
             ignoredInFlight,
             inFlightRequests,
             documentStatus: null,
+            documentOrigin: null,
             requestCount: 0,
             harPath: recordedHarPath,
             cpuThrottle: failedCpuThrottle,
@@ -819,7 +876,9 @@ export async function compareVitaltest(
       }
     };
 
+    const tPasses = Date.now();
     await executeSchedule(options.pairs, 0, "initial");
+    phaseTimings.passesMs = Date.now() - tPasses;
 
     const buildMetricKeys = () => [
       "lcpMs",
@@ -879,7 +938,9 @@ export async function compareVitaltest(
         COMPARE_CONFIRM_EXTRA_PAIRS,
         COMPARE_MAX_CONFIRM_EXTRA_PAIRS
       );
+      const tConfirm = Date.now();
       await executeSchedule(confirmExtraPairsRun, options.pairs, "confirm");
+      phaseTimings.confirmMs = Date.now() - tConfirm;
     }
   } catch (fatalError) {
     writeErrorArtifact(outDir, "compare-error.json", fatalError, {
@@ -1095,13 +1156,27 @@ export async function compareVitaltest(
     heapSampleIntervalMs: HEAP_SAMPLE_INTERVAL_MS,
   });
 
+  const baseValidWithHar = combinedBaseValid.filter((p) => p.harPath);
+  const headValidWithHar = combinedHeadValid.filter((p) => p.harPath);
   const resourceDiff = computeResourceDiffFromHarFiles({
-    baseHarPaths: combinedBaseValid
-      .filter((p) => p.harPath)
-      .map((p) => join(outDir, p.harPath!)),
-    headHarPaths: combinedHeadValid
-      .filter((p) => p.harPath)
-      .map((p) => join(outDir, p.harPath!)),
+    baseHarPaths: baseValidWithHar.map((p) => join(outDir, p.harPath!)),
+    headHarPaths: headValidWithHar.map((p) => join(outDir, p.harPath!)),
+    baseDocumentOrigins: baseValidWithHar.map((p) => {
+      if (p.documentOrigin) return p.documentOrigin;
+      try {
+        return baseFirstGotoUrl ? new URL(baseFirstGotoUrl).origin : null;
+      } catch {
+        return null;
+      }
+    }),
+    headDocumentOrigins: headValidWithHar.map((p) => {
+      if (p.documentOrigin) return p.documentOrigin;
+      try {
+        return headFirstGotoUrl ? new URL(headFirstGotoUrl).origin : null;
+      } catch {
+        return null;
+      }
+    }),
   });
 
   const context = buildCompareContext({
@@ -1189,6 +1264,7 @@ export async function compareVitaltest(
     metrics,
     lcpDiagnostics: lcpDiagnosticsSummary,
     resourceDiff,
+    phaseTimings,
     passes: safePasses,
     warnings: safeWarnings,
   }) as CompareResult;
