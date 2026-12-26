@@ -74,6 +74,10 @@ inputs:
     description: "Optional head git ref/SHA (defaults to pull_request.head.sha from event)."
     required: false
     default: ""
+  max-minutes:
+    description: "Maximum wall-clock runtime in minutes before VitalTest kills the runner, cleans up, posts a neutral notice, and exits 0."
+    required: false
+    default: "20"
 
 outputs:
   verdict:
@@ -125,6 +129,7 @@ runs:
         INPUT_UPLOAD_HAR: ${{ inputs.upload-har }}
         INPUT_BASE_REF: ${{ inputs.base-ref }}
         INPUT_HEAD_REF: ${{ inputs.head-ref }}
+        INPUT_MAX_MINUTES: ${{ inputs.max-minutes }}
         REPO_PRIVATE: ${{ github.event.repository.private }}
       run: |
         "$VITALTEST_ACTION_PATH/../../apps/action/node_modules/.bin/tsx" "$VITALTEST_ACTION_PATH/src/run-action.ts"

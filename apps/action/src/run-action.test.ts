@@ -150,12 +150,15 @@ describe("runActionOrchestrator (mock process runner)", () => {
     expect(allArgs).toContain("--env-file");
     expect(allArgs).toContain("--cap-add=NET_ADMIN");
 
-    // Cleanup ran in finally: runner, base, head removed + network removed.
+    // Cleanup ran in finally: runner, probe, base, head removed + network removed.
     expect(calls.some((c) => c.cmd === "docker" && c.args[0] === "rm" && c.args.includes("vitaltest-runner-test1"))).toBe(true);
+    expect(calls.some((c) => c.cmd === "docker" && c.args[0] === "rm" && c.args.includes("vitaltest-probe-test1"))).toBe(true);
     expect(calls.some((c) => c.cmd === "docker" && c.args[0] === "rm" && c.args.includes("vitaltest-base-test1"))).toBe(true);
     expect(calls.some((c) => c.cmd === "docker" && c.args[0] === "rm" && c.args.includes("vitaltest-head-test1"))).toBe(true);
     expect(calls.some((c) => c.cmd === "docker" && c.args[0] === "network" && c.args[1] === "rm")).toBe(true);
+    expect(allArgs).toContain("VITALTEST_PROBE_URL=http://probe:8080/__vitaltest/probe.bin");
     expect(summaries[0]).toContain("<!-- vitaltest-pr-report -->");
+    expect(summaries.join("\n")).toContain("<summary>Phase timings</summary>");
   });
 
   it("cleans up on failure, posts neutral redacted error comment, and exits 0", async () => {
@@ -166,7 +169,7 @@ describe("runActionOrchestrator (mock process runner)", () => {
 
     const spawnFn: SpawnFn = async (cmd, args) => {
       calls.push(`${cmd} ${args.join(" ")}`);
-      if (cmd === "docker" && args[0] === "run") {
+      if (cmd === "docker" && args[0] === "run" && args.includes("compare")) {
         return { status: 1, stdout: "", stderr: "boom with secret=LEAKME" };
       }
       return { status: 0, stdout: "", stderr: "" };
@@ -304,5 +307,49 @@ describe("runActionOrchestrator (mock process runner)", () => {
     expect(res.verdict).toBe("ERROR");
     expect(res.markdown).toContain("URL must use http:// or https:// protocol only.");
     expect(res.markdown).not.toContain("VitalTest could not run: [");
+  });
+
+  it("posts neutral timeout comment, cleans up, and exits 0 when max-minutes is exceeded (mock clock)", async () => {
+    const cwd = makeTempDir("vt-act-timeout-");
+    const outDir = join(cwd, "out");
+    let fakeNow = 1_000_000;
+    const calls: string[] = [];
+
+    const spawnFn: SpawnFn = async (cmd, args) => {
+      calls.push(`${cmd} ${args.join(" ")}`);
+      if (cmd === "docker" && args[0] === "run" && args.includes("compare")) {
+        // Simulate runner exceeding 5 minutes (300_000 ms).
+        fakeNow += 305_000;
+        return { status: 143, stdout: "", stderr: "", timedOut: true };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    };
+
+    const res = await runActionOrchestrator({
+      env: {
+        INPUT_BASE_URL: "https://base.example/",
+        INPUT_HEAD_URL: "https://head.example/",
+        INPUT_PRESET_FILE: "fixtures/presets/flake/c1-rate-latency.json",
+        INPUT_MAX_MINUTES: "5",
+        VITALTEST_DRY_RUN: "true",
+      },
+      cwd,
+      actionRoot: resolve(import.meta.dirname, "../../.."),
+      outDir,
+      spawnFn,
+      nowFn: () => fakeNow,
+      maskSecret: () => {},
+      writeSummary: () => {},
+      setOutput: () => {},
+      logger: () => {},
+      runId: "timeout1",
+    });
+
+    expect(res.exitCode).toBe(0);
+    expect(res.verdict).toBe("ERROR");
+    expect(res.markdown).toContain("VitalTest could not finish within 5 minutes.");
+    expect(calls.some((c) => c.includes("docker rm -f vitaltest-runner-timeout1"))).toBe(true);
+    expect(calls.some((c) => c.includes("docker rm -f vitaltest-probe-timeout1"))).toBe(true);
+    expect(calls.some((c) => c.includes("docker network rm vitaltest-timeout1"))).toBe(true);
   });
 });

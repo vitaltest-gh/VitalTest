@@ -179,6 +179,22 @@ describe("renderComment honesty rules & golden files (6 fixtures)", () => {
     expect(md).toBe(loadGoldenMd("regression-payload.json"));
   });
 
+  it("STATIC HERO REGRESSION (real Docker netem + sidecar probe + origin-normalized resourceDiff + LCP attribution)", () => {
+    const md = renderComment(loadFixture("static-hero-regression.json"));
+    assertHonestyRules(md, "static-hero-regression.json");
+    expect(md).toContain("### Where the LCP change comes from");
+    expect(md).toContain("the largest contributor");
+    expect(md).not.toMatch(/\bcause\b/i);
+    expect(md).toContain("<details open>\n<summary>What changed in requests (1)</summary>");
+    expect(md).toContain("`GET /hero.bmp` | image | larger");
+    expect(md).toContain("flow `page load`");
+    expect(md).not.toContain("http://base:8080");
+    expect(md).not.toContain("http://head:8080");
+    expect(md).not.toContain("http://probe:8080");
+    assertHeadlineNumbersInTable(md, "static-hero-regression.json");
+    expect(md).toBe(loadGoldenMd("static-hero-regression.json"));
+  });
+
   it("IMPROVEMENT (real fixture aa c4 rep-20)", () => {
     const md = renderComment(loadFixture("improvement.json"));
     assertHonestyRules(md, "improvement.json");
@@ -282,12 +298,15 @@ describe("renderComment honesty rules & golden files (6 fixtures)", () => {
     const md = renderComment(fx, { showUrls: false });
     expect(md).toContain("base URL (hidden)");
     expect(md).toContain("head URL (hidden)");
-    expect(md).toContain("flow URL (hidden)");
+    expect(md).toContain("flow `page load`");
     expect(md).toContain("workflow run (hidden)");
     expect(md).toContain("`GET /assets/hero.bmp`");
     expect(md).toContain("`IMG#hero-img (/assets/hero.bmp)`");
     expect(md).toContain("Request queue");
     expect(md).toContain("HAR timings are **not** guaranteed to agree");
+    expect(md).toContain(
+      "Grouped by method + path; the page's own origin is treated as the same site on both sides"
+    );
     expect(md).not.toContain("secret-base.internal.example");
     expect(md).not.toContain("secret-head.internal.example");
     expect(md).not.toContain("ci.internal.example");
@@ -347,6 +366,39 @@ describe("renderComment honesty rules & golden files (6 fixtures)", () => {
     expect(md).not.toContain("SUPERSECRET");
     expect(md).not.toContain("MYKEY123");
     expect(md).not.toContain("SIGVAL");
+  });
+
+  it("formats Run line with linked 7-char SHAs, 'page load' for single goto, static labels, and no docker hostnames", () => {
+    const fx = loadFixture("unchanged.json");
+    fx.base.stepCount = 1;
+    fx.head.stepCount = 1;
+    fx.context = {
+      baseUrl: "http://base:8080/",
+      headUrl: "http://head:8080/",
+      baseLabel: "static build of 1234567",
+      headLabel: "static build of abcdef0",
+      baseRef: "1234567890abcdef1234567890abcdef12345678",
+      headRef: "abcdef0123456789abcdef0123456789abcdef01",
+      flowName: "url:http://head:8080/",
+      runUrl: "https://github.com/org/repo/actions/runs/555",
+      repoUrl: "https://github.com/org/repo",
+    };
+
+    const shown = renderComment(fx, { showUrls: true });
+    expect(shown).toContain(
+      "[`1234567`](https://github.com/org/repo/commit/1234567890abcdef1234567890abcdef12345678)"
+    );
+    expect(shown).toContain(
+      "[`abcdef0`](https://github.com/org/repo/commit/abcdef0123456789abcdef0123456789abcdef01)"
+    );
+    expect(shown).toContain("flow `page load`");
+    expect(shown).not.toContain("http://base:8080");
+    expect(shown).not.toContain("http://head:8080");
+
+    const hidden = renderComment(fx, { showUrls: false });
+    expect(hidden).toContain("static build of 1234567");
+    expect(hidden).toContain("workflow run (hidden)");
+    expect(hidden).not.toContain("https://github.com/org/repo");
   });
 
   it("opens 'What changed in requests' when bytes verdict is REGRESSION/IMPROVEMENT and collapses otherwise", () => {
