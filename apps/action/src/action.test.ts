@@ -161,6 +161,7 @@ describe("renderComment honesty rules & golden files (6 fixtures)", () => {
     expect(md).toContain("Not distinguishable from noise");
     expect(md).toContain("0.3939");
     expect(md).toContain("Confirm round:** Yes");
+    expect(md).toContain("requested `4x`");
     assertHeadlineNumbersInTable(md, "unconfirmed-realpage.json");
     expect(md).toBe(loadGoldenMd("unconfirmed-realpage.json"));
   });
@@ -171,7 +172,9 @@ describe("renderComment honesty rules & golden files (6 fixtures)", () => {
     expect(md).toContain(
       "## VitalTest: Possible regression: Transferred bytes +200.4 KB (+19.4%), LCP +426.0 ms (+14.6%)"
     );
-    expect(md).toContain("REGRESSION");
+    expect(md).toContain("Possible regression");
+    expect(md).toContain("No significant change");
+    expect(md).toContain("requested `4x`");
     assertHeadlineNumbersInTable(md, "regression-payload.json");
     expect(md).toBe(loadGoldenMd("regression-payload.json"));
   });
@@ -180,6 +183,7 @@ describe("renderComment honesty rules & golden files (6 fixtures)", () => {
     const md = renderComment(loadFixture("improvement.json"));
     assertHonestyRules(md, "improvement.json");
     expect(md).toContain("## VitalTest: Improvement detected: LCP -372.0 ms (-11.3%)");
+    expect(md).toContain("Possible improvement");
     assertHeadlineNumbersInTable(md, "improvement.json");
     expect(md).toBe(loadGoldenMd("improvement.json"));
   });
@@ -190,8 +194,103 @@ describe("renderComment honesty rules & golden files (6 fixtures)", () => {
     expect(md).toContain("## VitalTest: Inconclusive: only 5 of 6 passes were valid");
     const visible = stripDetailsBlocks(md);
     expect(visible).not.toContain("UNCHANGED");
-    expect(visible).toContain("INCONCLUSIVE");
+    expect(visible).not.toContain("No significant change");
+    expect(visible).toContain("| Inconclusive |");
+    // 2(b): INCONCLUSIVE rows show n/a for Δ abs and Δ %, while medians remain visible.
+    expect(visible).toContain("| LCP | 2936.0 ms | 2916.0 ms | n/a | n/a | Inconclusive |");
     expect(md).toBe(loadGoldenMd("inconclusive.json"));
+  });
+
+  it("NO_VERDICT (non-resilience) suppresses Δ columns to n/a while keeping medians", () => {
+    const fx = loadFixture("unchanged.json");
+    const bytes = fx.metrics.find((m) => m.metric === "totalTransferredKb")!;
+    bytes.deltaAbs = 50;
+    bytes.deltaPct = 4.8;
+    bytes.finalVerdict = "NO_VERDICT";
+    const md = renderComment(fx);
+    expect(md).toContain(
+      "| Transferred bytes | 1033.5 KB | 1033.5 KB | n/a | n/a | No verdict |"
+    );
+  });
+
+  it("prints unlimited limits label when no cgroup limit is detected", () => {
+    const fx = loadFixture("unchanged.json");
+    fx.environment.appliedLimits = { memoryMb: null, cpus: null, source: "none" };
+    const md = renderComment(fx);
+    expect(md).toContain("limits: unlimited (no cgroup limit detected)");
+    expect(md).not.toContain("none MB RAM");
+  });
+
+  it("redacts every hostname when showUrls=false (context, request-diff, identities, warnings)", () => {
+    const fx = loadFixture("regression-payload.json");
+    fx.context = {
+      baseUrl: "https://secret-base.internal.example/app?token=abc",
+      headUrl: "https://secret-head.internal.example/app?sig=xyz",
+      baseRef: "111aaaa",
+      headRef: "222bbbb",
+      flowName: "url:https://secret-head.internal.example/app",
+      runUrl: "https://ci.internal.example/org/repo/runs/12",
+    };
+    fx.resourceDiff = {
+      keyRule: "method + origin + path (query string dropped)",
+      thresholdKb: 1,
+      maxRows: 10,
+      baseValidPasses: 6,
+      headValidPasses: 6,
+      rows: [
+        {
+          key: "GET https://secret-head.internal.example/assets/hero.bmp",
+          method: "GET",
+          url: "https://secret-head.internal.example/assets/hero.bmp",
+          resourceType: "image",
+          label: "larger",
+          baseMedianBytes: 1_051_432,
+          headMedianBytes: 1_256_632,
+          deltaBytes: 205_200,
+          baseMedianKb: 1026.79,
+          headMedianKb: 1227.18,
+          deltaKb: 200.39,
+        },
+      ],
+    };
+    fx.lcpDiagnostics = {
+      base: {
+        ttfbMs: 100,
+        resourceLoadDelayMs: 10,
+        requestQueueMs: 5,
+        resourceLoadDurationMs: 50,
+        elementRenderDelayMs: 20,
+        distinctElements: 1,
+        changedPasses: 0,
+        identities: ["IMG#hero-img (https://secret-base.internal.example/assets/hero.bmp?v=1)"],
+      },
+      head: {
+        ttfbMs: 100,
+        resourceLoadDelayMs: 10,
+        requestQueueMs: 5,
+        resourceLoadDurationMs: 80,
+        elementRenderDelayMs: 20,
+        distinctElements: 1,
+        changedPasses: 0,
+        identities: ["IMG#hero-img (https://secret-head.internal.example/assets/hero.bmp?v=2)"],
+      },
+    };
+    fx.warnings = [
+      ...fx.warnings,
+      "Fetch retry on https://secret-head.internal.example/api/slow?k=1",
+    ];
+    const md = renderComment(fx, { showUrls: false });
+    expect(md).toContain("base URL (hidden)");
+    expect(md).toContain("head URL (hidden)");
+    expect(md).toContain("flow URL (hidden)");
+    expect(md).toContain("workflow run (hidden)");
+    expect(md).toContain("`GET /assets/hero.bmp`");
+    expect(md).toContain("`IMG#hero-img (/assets/hero.bmp)`");
+    expect(md).toContain("Request queue");
+    expect(md).toContain("HAR timings are **not** guaranteed to agree");
+    expect(md).not.toContain("secret-base.internal.example");
+    expect(md).not.toContain("secret-head.internal.example");
+    expect(md).not.toContain("ci.internal.example");
   });
 
   it("RESILIENCE_ONLY (constructed from unchanged.json copy)", () => {

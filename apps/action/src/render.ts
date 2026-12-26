@@ -103,9 +103,15 @@ export interface ComparePassInput {
   };
 }
 
+export interface RenderCommentOptions {
+  /** When false, replaces tested URLs with placeholders and omits origins in <details>. Default: true. */
+  showUrls?: boolean;
+}
+
 export interface LcpSideDiagnosticsInput {
   ttfbMs: number | null;
   resourceLoadDelayMs: number | null;
+  requestQueueMs?: number | null;
   resourceLoadDurationMs: number | null;
   elementRenderDelayMs: number | null;
   distinctElements: number;
@@ -282,6 +288,49 @@ export function redactUrlQuery(rawUrl: string): string {
   }
 }
 
+function extractPathOnly(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).pathname || "/";
+  } catch {
+    return "/(path)";
+  }
+}
+
+function redactUrlsInText(text: string): string {
+  return text.replace(/https?:\/\/[^\s)\]]+/gi, "(URL hidden)");
+}
+
+function redactLcpIdentity(identity: string): string {
+  return identity.replace(/\(https?:\/\/[^)]+\)/gi, (match) => {
+    const inner = match.slice(1, -1);
+    return `(${extractPathOnly(inner)})`;
+  });
+}
+
+function formatRequestedCpuSlowdown(passes: readonly ComparePassInput[]): string {
+  const rates = [
+    ...new Set(
+      passes
+        .filter((p) => p.valid && p.cpuThrottle?.requestedRate !== undefined)
+        .map((p) => p.cpuThrottle!.requestedRate!)
+        .filter((v) => Number.isFinite(v) && v > 0)
+    ),
+  ].sort((a, b) => a - b);
+  if (rates.length === 0) return "n/a";
+  return rates.map((r) => `${r}x`).join("/");
+}
+
+function formatLimitsLabel(
+  limits: NonNullable<CompareResultInput["environment"]["appliedLimits"]>
+): string {
+  if (limits.source === "none" || (limits.memoryMb === null && limits.cpus === null)) {
+    return "unlimited (no cgroup limit detected)";
+  }
+  const mem = limits.memoryMb === null ? "`unlimited`" : `\`${limits.memoryMb} MB\``;
+  const cpus = limits.cpus === null ? "`unlimited`" : `\`${limits.cpus}\``;
+  return `${mem} RAM, ${cpus} CPUs`;
+}
+
 function formatUtcTimestamp(iso: string | undefined): string | null {
   if (!iso) return null;
   const ms = Date.parse(iso);
@@ -365,19 +414,26 @@ function displayVerdict(
     return "No verdict (resilience)";
   }
   if (overallVerdict === "INCONCLUSIVE") {
-    if (metric.tier === "informational") return "INFORMATIONAL";
-    return "INCONCLUSIVE";
+    if (metric.tier === "informational") return "Informational";
+    return "Inconclusive";
   }
-  if (
-    metric.finalVerdict === "UNCONFIRMED (within noise)" ||
-    metric.finalVerdict === "UNCONFIRMED (noise)"
-  ) {
-    return "Not distinguishable from noise";
+  switch (metric.finalVerdict) {
+    case "UNCHANGED":
+      return "No significant change";
+    case "REGRESSION":
+      return "Possible regression";
+    case "IMPROVEMENT":
+      return "Possible improvement";
+    case "UNCONFIRMED (within noise)":
+    case "UNCONFIRMED (noise)":
+      return "Not distinguishable from noise";
+    case "INCONCLUSIVE":
+      return "Inconclusive";
+    case "NO_VERDICT":
+      return "No verdict";
+    default:
+      return metric.finalVerdict;
   }
-  if (metric.finalVerdict === "NO_VERDICT") {
-    return "No verdict";
-  }
-  return metric.finalVerdict;
 }
 
 function formatHeadlineMetricPhrase(m: CompareMetricInput): string {
@@ -390,7 +446,10 @@ function formatHeadlineMetricPhrase(m: CompareMetricInput): string {
   return `${name} ${abs} (${pct})`;
 }
 
-function buildHeadline(compare: CompareResultInput): {
+function buildHeadline(
+  compare: CompareResultInput,
+  showUrls: boolean
+): {
   heading: string;
   subline: string | null;
 } {
@@ -405,11 +464,12 @@ function buildHeadline(compare: CompareResultInput): {
   if (ov === "INCONCLUSIVE") {
     const validTotal = compare.base.validPassCount + compare.head.validPassCount;
     const reqTotal = compare.base.requiredPairs + compare.head.requiredPairs;
+    const rawSub =
+      compare.inconclusiveReason ??
+      `base ${compare.base.validPassCount}/${compare.base.requiredPairs}, head ${compare.head.validPassCount}/${compare.head.requiredPairs} valid passes.`;
     return {
       heading: `## VitalTest: Inconclusive: only ${validTotal} of ${reqTotal} passes were valid`,
-      subline:
-        compare.inconclusiveReason ??
-        `base ${compare.base.validPassCount}/${compare.base.requiredPairs}, head ${compare.head.validPassCount}/${compare.head.requiredPairs} valid passes.`,
+      subline: showUrls ? rawSub : redactUrlsInText(rawSub),
     };
   }
   if (ov === "REGRESSION" || ov === "IMPROVEMENT") {
@@ -471,32 +531,55 @@ function buildHeadline(compare: CompareResultInput): {
   };
 }
 
-function buildRunContextLine(compare: CompareResultInput): string | null {
+function buildRunContextLine(
+  compare: CompareResultInput,
+  showUrls: boolean
+): string | null {
   const ctx = compare.context;
   const parts: string[] = [];
 
   if (ctx?.baseUrl || ctx?.baseRef) {
     const bits: string[] = [];
-    if (ctx.baseUrl) bits.push(`\`${escapeCell(redactUrlQuery(ctx.baseUrl))}\``);
+    if (ctx.baseUrl) {
+      bits.push(
+        showUrls
+          ? `\`${escapeCell(redactUrlQuery(ctx.baseUrl))}\``
+          : "base URL (hidden)"
+      );
+    }
     if (ctx.baseRef) bits.push(`(\`${escapeCell(ctx.baseRef)}\`)`);
-    parts.push(`base ${bits.join(" ")}`);
+    parts.push(showUrls || !ctx.baseUrl ? `base ${bits.join(" ")}` : bits.join(" "));
   }
   if (ctx?.headUrl || ctx?.headRef) {
     const bits: string[] = [];
-    if (ctx.headUrl) bits.push(`\`${escapeCell(redactUrlQuery(ctx.headUrl))}\``);
+    if (ctx.headUrl) {
+      bits.push(
+        showUrls
+          ? `\`${escapeCell(redactUrlQuery(ctx.headUrl))}\``
+          : "head URL (hidden)"
+      );
+    }
     if (ctx.headRef) bits.push(`(\`${escapeCell(ctx.headRef)}\`)`);
-    parts.push(`head ${bits.join(" ")}`);
+    parts.push(showUrls || !ctx.headUrl ? `head ${bits.join(" ")}` : bits.join(" "));
   }
   if (ctx?.flowName) {
-    const safeFlowName = ctx.flowName.startsWith("url:")
-      ? `url:${redactUrlQuery(ctx.flowName.slice(4))}`
-      : ctx.flowName;
-    parts.push(`flow \`${escapeCell(safeFlowName)}\``);
+    if (!showUrls && (ctx.flowName.startsWith("url:") || /https?:\/\//i.test(ctx.flowName))) {
+      parts.push("flow URL (hidden)");
+    } else {
+      const safeFlowName = ctx.flowName.startsWith("url:")
+        ? `url:${redactUrlQuery(ctx.flowName.slice(4))}`
+        : ctx.flowName;
+      parts.push(`flow \`${escapeCell(safeFlowName)}\``);
+    }
   }
   parts.push(`preset \`${escapeCell(compare.environment.preset.name)}\``);
   if (ctx?.runUrl) {
-    const safeRunUrl = redactUrlQuery(ctx.runUrl);
-    parts.push(`[workflow run](${safeRunUrl})`);
+    if (showUrls) {
+      const safeRunUrl = redactUrlQuery(ctx.runUrl);
+      parts.push(`[workflow run](${safeRunUrl})`);
+    } else {
+      parts.push("workflow run (hidden)");
+    }
   }
   const utc = formatUtcTimestamp(compare.timestamp);
   if (utc) {
@@ -530,16 +613,25 @@ function buildVerdictTable(compare: CompareResultInput): string {
   );
   lines.push("|---|---:|---:|---:|---:|---|---|---:|---|---|");
   for (const m of verdictMetrics) {
+    const suppressDelta =
+      compare.overallVerdict === "INCONCLUSIVE" ||
+      m.finalVerdict === "INCONCLUSIVE" ||
+      m.finalVerdict === "NO_VERDICT";
+    const deltaAbsStr = suppressDelta ? "n/a" : fmtDeltaAbs(m.deltaAbs, m.unit);
+    const deltaPctStr = suppressDelta ? "n/a" : fmtDeltaPct(m.deltaPct);
     const pStr =
       m.pValue === undefined || m.pValue === null ? "n/a" : m.pValue.toFixed(4);
     lines.push(
-      `| ${escapeCell(humanMetricName(m.metric))} | ${fmtNum(m.baseMedian, m.unit)} | ${fmtNum(m.headMedian, m.unit)} | ${fmtDeltaAbs(m.deltaAbs, m.unit)} | ${fmtDeltaPct(m.deltaPct)} | ${escapeCell(displayVerdict(m, compare.overallVerdict, compare.lossRegime))} | ${escapeCell(fmtFlagRule(m))} | ${pStr} | ${fmtRange(m.baseSpread, m.unit, false)} | ${fmtRange(m.headSpread, m.unit, false)} |`
+      `| ${escapeCell(humanMetricName(m.metric))} | ${fmtNum(m.baseMedian, m.unit)} | ${fmtNum(m.headMedian, m.unit)} | ${deltaAbsStr} | ${deltaPctStr} | ${escapeCell(displayVerdict(m, compare.overallVerdict, compare.lossRegime))} | ${escapeCell(fmtFlagRule(m))} | ${pStr} | ${fmtRange(m.baseSpread, m.unit, false)} | ${fmtRange(m.headSpread, m.unit, false)} |`
     );
   }
   return lines.join("\n");
 }
 
-function buildResourceDiffDetails(compare: CompareResultInput): string {
+function buildResourceDiffDetails(
+  compare: CompareResultInput,
+  showUrls: boolean
+): string {
   const diff = compare.resourceDiff;
   if (!diff) return "";
 
@@ -564,21 +656,30 @@ function buildResourceDiffDetails(compare: CompareResultInput): string {
     lines.push("|---|---|---|---:|---:|---:|");
     for (const r of diff.rows) {
       const sign = r.deltaKb >= 0 ? "+" : "";
+      const requestLabel = showUrls
+        ? r.key
+        : `${r.method} ${extractPathOnly(r.url)}`;
       lines.push(
-        `| \`${escapeCell(r.key)}\` | ${escapeCell(r.resourceType)} | ${r.label} | ${r.baseMedianKb.toFixed(1)} KB | ${r.headMedianKb.toFixed(1)} KB | ${sign}${r.deltaKb.toFixed(1)} KB |`
+        `| \`${escapeCell(requestLabel)}\` | ${escapeCell(r.resourceType)} | ${r.label} | ${r.baseMedianKb.toFixed(1)} KB | ${r.headMedianKb.toFixed(1)} KB | ${sign}${r.deltaKb.toFixed(1)} KB |`
       );
     }
   }
   lines.push("");
+  const keyRuleNote = showUrls
+    ? escapeCell(diff.keyRule)
+    : "method + path (origin and query string hidden)";
   lines.push(
-    `_Grouped by ${escapeCell(diff.keyRule)}. Per-side median across valid passes (base=${diff.baseValidPasses}, head=${diff.headValidPasses}); missing entries count as 0. Entries without sizes and non-network schemes (blob:, data:, etc.) are ignored. Showing up to ${diff.maxRows} rows with |Δ| >= ${diff.thresholdKb} KB._`
+    `_Grouped by ${keyRuleNote}. Per-side median across valid passes (base=${diff.baseValidPasses}, head=${diff.headValidPasses}); missing entries count as 0. Entries without sizes and non-network schemes (blob:, data:, etc.) are ignored. Showing up to ${diff.maxRows} rows with |Δ| >= ${diff.thresholdKb} KB._`
   );
   lines.push("");
   lines.push("</details>");
   return lines.join("\n");
 }
 
-function buildInformationalDetails(compare: CompareResultInput): string {
+function buildInformationalDetails(
+  compare: CompareResultInput,
+  showUrls: boolean
+): string {
   const infoMetrics = compare.metrics.filter((m) => m.tier === "informational");
   const parts: string[] = [];
   parts.push("<details>");
@@ -602,22 +703,24 @@ function buildInformationalDetails(compare: CompareResultInput): string {
     parts.push("**LCP breakdown (medians, informational only)**");
     parts.push("");
     parts.push(
-      "| Side | TTFB | Resource load delay | Resource load duration | Element render delay | Distinct elements | Changed passes |"
+      "| Side | TTFB | Resource load delay | Request queue | Resource load duration | Element render delay | Distinct elements | Changed passes |"
     );
-    parts.push("|---|---:|---:|---:|---:|---:|---:|");
+    parts.push("|---|---:|---:|---:|---:|---:|---:|---:|");
     parts.push(
-      `| base | ${fmtNum(b.ttfbMs, "ms")} | ${fmtNum(b.resourceLoadDelayMs, "ms")} | ${fmtNum(b.resourceLoadDurationMs, "ms")} | ${fmtNum(b.elementRenderDelayMs, "ms")} | ${b.distinctElements} | ${b.changedPasses} |`
+      `| base | ${fmtNum(b.ttfbMs, "ms")} | ${fmtNum(b.resourceLoadDelayMs, "ms")} | ${fmtNum(b.requestQueueMs ?? null, "ms")} | ${fmtNum(b.resourceLoadDurationMs, "ms")} | ${fmtNum(b.elementRenderDelayMs, "ms")} | ${b.distinctElements} | ${b.changedPasses} |`
     );
     parts.push(
-      `| head | ${fmtNum(h.ttfbMs, "ms")} | ${fmtNum(h.resourceLoadDelayMs, "ms")} | ${fmtNum(h.resourceLoadDurationMs, "ms")} | ${fmtNum(h.elementRenderDelayMs, "ms")} | ${h.distinctElements} | ${h.changedPasses} |`
+      `| head | ${fmtNum(h.ttfbMs, "ms")} | ${fmtNum(h.resourceLoadDelayMs, "ms")} | ${fmtNum(h.requestQueueMs ?? null, "ms")} | ${fmtNum(h.resourceLoadDurationMs, "ms")} | ${fmtNum(h.elementRenderDelayMs, "ms")} | ${h.distinctElements} | ${h.changedPasses} |`
     );
     if (b.identities.length > 0 || h.identities.length > 0) {
+      const fmtId = (id: string) =>
+        `\`${escapeCell(showUrls ? id : redactLcpIdentity(id))}\``;
       parts.push("");
       parts.push(
-        `- Base LCP element(s): ${b.identities.map((id) => `\`${escapeCell(id)}\``).join(", ") || "n/a"}`
+        `- Base LCP element(s): ${b.identities.map(fmtId).join(", ") || "n/a"}`
       );
       parts.push(
-        `- Head LCP element(s): ${h.identities.map((id) => `\`${escapeCell(id)}\``).join(", ") || "n/a"}`
+        `- Head LCP element(s): ${h.identities.map(fmtId).join(", ") || "n/a"}`
       );
     }
     parts.push("");
@@ -661,26 +764,51 @@ function buildHowToReadDetails(compare: CompareResultInput): string {
     );
   }
   lines.push("");
+  lines.push("**LCP breakdown definitions (informational only):**");
+  lines.push("- **TTFB:** `navigation.responseStart`.");
+  lines.push(
+    "- **Resource load delay:** `max(0, resource.startTime - TTFB)` (discovery/parse delay; note `web-vitals` `onLCP` folds queueing into `resourceLoadDelay` when `Timing-Allow-Origin` exposes `requestStart`)."
+  );
+  lines.push(
+    "- **Request queue:** `max(0, effectiveRequestStart - resource.startTime)` where `effectiveRequestStart = requestStart || startTime` (connection/stream queueing; `0` when `requestStart` is unavailable)."
+  );
+  lines.push(
+    "- **Resource load duration:** `max(0, resource.responseEnd - effectiveRequestStart)` (matches `web-vitals` `onLCP` fallback when `requestStart` is `0`)."
+  );
+  lines.push("- **Element render delay:** `max(0, LCP - resource.responseEnd)` (or `LCP - TTFB` for text LCP).");
+  lines.push(
+    "- HAR timings are **not** guaranteed to agree with these parts: Playwright's HAR omits `timings.blocked` and folds pre-`requestStart` queueing into `timings.receive`."
+  );
+  lines.push("");
   lines.push("</details>");
   return lines.join("\n");
 }
 
-function buildEnvironmentLine(compare: CompareResultInput): string {
+function buildEnvironmentLine(
+  compare: CompareResultInput,
+  showUrls: boolean
+): string {
   const env = compare.environment;
   const shapingLabel =
     env.shapingMethod === "netem"
       ? "`netem`"
       : `\`${env.shapingMethod}\` (**not kernel netem** — fallback or unshaped; jitter/loss may not apply)`;
+  const requested = formatRequestedCpuSlowdown(compare.passes);
   const baseEff = medianEffectiveCpuSlowdown(compare.passes, "base");
   const headEff = medianEffectiveCpuSlowdown(compare.passes, "head");
   const replaced =
     compare.base.cpuThrottleRetryCount + compare.head.cpuThrottleRetryCount;
-  const fallbackNote = env.shapingFallbackReason
-    ? ` Fallback reason: ${escapeCell(env.shapingFallbackReason)}.`
+  const rawFallback = env.shapingFallbackReason
+    ? showUrls
+      ? env.shapingFallbackReason
+      : redactUrlsInText(env.shapingFallbackReason)
+    : null;
+  const fallbackNote = rawFallback
+    ? ` Fallback reason: ${escapeCell(rawFallback)}.`
     : "";
   const cpuDisplay = formatCpuModel(env.host.cpuModel);
 
-  return `**Environment:** shaping=${shapingLabel} · effective CPU slowdown median: base \`${baseEff}\`, head \`${headEff}\` · invalid passes replaced: \`${replaced}\` (base ${compare.base.cpuThrottleRetryCount}, head ${compare.head.cpuThrottleRetryCount}) · CPU: \`${escapeCell(cpuDisplay)}\` · preset: \`${escapeCell(env.preset.name)}\`.${fallbackNote}`;
+  return `**Environment:** shaping=${shapingLabel} · CPU slowdown: requested \`${requested}\`, effective median base \`${baseEff}\`, head \`${headEff}\` · invalid passes replaced: \`${replaced}\` (base ${compare.base.cpuThrottleRetryCount}, head ${compare.head.cpuThrottleRetryCount}) · CPU: \`${escapeCell(cpuDisplay)}\` · preset: \`${escapeCell(env.preset.name)}\`.${fallbackNote}`;
 }
 
 function buildAssumptionsFooter(compare: CompareResultInput): string {
@@ -700,9 +828,7 @@ function buildAssumptionsFooter(compare: CompareResultInput): string {
     `preset \`${escapeCell(preset.name)}\` (${presetMeta.join(", ")})`,
   ];
   if (limits) {
-    presetParts.push(
-      `limits: \`${limits.memoryMb ?? "none"} MB\` RAM, \`${limits.cpus ?? "none"}\` CPUs`
-    );
+    presetParts.push(`limits: ${formatLimitsLabel(limits)}`);
   }
   if (probe) {
     presetParts.push(
@@ -728,16 +854,20 @@ function assemble(sections: readonly string[]): string {
   return `${sections.filter((s) => s.length > 0).join("\n\n")}\n`;
 }
 
-export function renderComment(compare: CompareResultInput): string {
-  const { heading, subline } = buildHeadline(compare);
-  const runContext = buildRunContextLine(compare);
+export function renderComment(
+  compare: CompareResultInput,
+  options: RenderCommentOptions = {}
+): string {
+  const showUrls = options.showUrls ?? true;
+  const { heading, subline } = buildHeadline(compare, showUrls);
+  const runContext = buildRunContextLine(compare, showUrls);
   const headlineBlock = [heading, runContext, subline]
     .filter((s): s is string => Boolean(s))
     .join("\n\n");
   const verdictTable = buildVerdictTable(compare);
-  const envLine = buildEnvironmentLine(compare);
-  let resourceDiffBlock = buildResourceDiffDetails(compare);
-  let infoDetails = buildInformationalDetails(compare);
+  const envLine = buildEnvironmentLine(compare, showUrls);
+  let resourceDiffBlock = buildResourceDiffDetails(compare, showUrls);
+  let infoDetails = buildInformationalDetails(compare, showUrls);
   let howToRead = buildHowToReadDetails(compare);
   const footer = buildAssumptionsFooter(compare);
 
@@ -747,7 +877,9 @@ export function renderComment(compare: CompareResultInput): string {
       "<details>",
       `<summary>Warnings (${compare.warnings.length})</summary>`,
       "",
-      ...compare.warnings.map((w) => `- ${escapeCell(w)}`),
+      ...compare.warnings.map(
+        (w) => `- ${escapeCell(showUrls ? w : redactUrlsInText(w))}`
+      ),
       "",
       "</details>",
     ].join("\n");

@@ -8,14 +8,14 @@ Insufficient valid passes: base=3/3, head=2/3 (max retries per side: 5).
 
 | Metric | Base median | Head median | Δ abs | Δ % | Verdict | Flags at | p-value | Base min–max | Head min–max |
 |---|---:|---:|---:|---:|---|---|---:|---|---|
-| LCP | 2936.0 ms | 2916.0 ms | -20.0 ms | -0.7% | INCONCLUSIVE | >10% and >50 ms | n/a | 2920.0–2956.0 ms | 2916.0–2940.0 ms |
-| FCP | 408.0 ms | 376.0 ms | -32.0 ms | -7.8% | INCONCLUSIVE | >10% and >50 ms | n/a | 376.0–432.0 ms | 368.0–424.0 ms |
-| TBT (lab) | 1182.0 ms | 1182.0 ms | +0.0 ms | +0.0% | INCONCLUSIVE | >10% and >50 ms | n/a | 1182.0–1436.0 ms | 1147.0–1325.0 ms |
-| Transferred bytes | 1033.5 KB | 1033.5 KB | +0.0 KB | +0.0% | INCONCLUSIVE | >5% and >5 KB | n/a | 1033.5–1033.5 KB | 1033.5–1033.5 KB |
-| Click to paint (add-to-cart) | 23.7 ms | 24.6 ms | +0.9 ms | +3.8% | INCONCLUSIVE | >20% and >10 ms | n/a | 23.5–25.8 ms | 14.4–26.3 ms |
-| Click to paint (search) | 326.3 ms | 327.9 ms | +1.6 ms | +0.5% | INCONCLUSIVE | >20% and >10 ms | n/a | 320.5–329.5 ms | 321.1–337.9 ms |
+| LCP | 2936.0 ms | 2916.0 ms | n/a | n/a | Inconclusive | >10% and >50 ms | n/a | 2920.0–2956.0 ms | 2916.0–2940.0 ms |
+| FCP | 408.0 ms | 376.0 ms | n/a | n/a | Inconclusive | >10% and >50 ms | n/a | 376.0–432.0 ms | 368.0–424.0 ms |
+| TBT (lab) | 1182.0 ms | 1182.0 ms | n/a | n/a | Inconclusive | >10% and >50 ms | n/a | 1182.0–1436.0 ms | 1147.0–1325.0 ms |
+| Transferred bytes | 1033.5 KB | 1033.5 KB | n/a | n/a | Inconclusive | >5% and >5 KB | n/a | 1033.5–1033.5 KB | 1033.5–1033.5 KB |
+| Click to paint (add-to-cart) | 23.7 ms | 24.6 ms | n/a | n/a | Inconclusive | >20% and >10 ms | n/a | 23.5–25.8 ms | 14.4–26.3 ms |
+| Click to paint (search) | 326.3 ms | 327.9 ms | n/a | n/a | Inconclusive | >20% and >10 ms | n/a | 320.5–329.5 ms | 321.1–337.9 ms |
 
-**Environment:** shaping=`netem` · effective CPU slowdown median: base `4.19x`, head `4.26x` · invalid passes replaced: `5` (base 0, head 5) · CPU: `Intel(R) Xeon(R) Platinum 8573C` · preset: `c1-rate-latency`.
+**Environment:** shaping=`netem` · CPU slowdown: requested `4x`, effective median base `4.19x`, head `4.26x` · invalid passes replaced: `5` (base 0, head 5) · CPU: `Intel(R) Xeon(R) Platinum 8573C` · preset: `c1-rate-latency`.
 
 <details>
 <summary>Informational metrics &amp; LCP diagnostics</summary>
@@ -42,6 +42,14 @@ Insufficient valid passes: base=3/3, head=2/3 (max retries per side: 5).
 - Transferred bytes (`totalTransferredKb`): relative > `5%` and absolute > `5 KB`
 - Click to paint (add-to-cart) (`clickToPaintMs.add-to-cart`): relative > `20%` and absolute > `10 ms`
 - Click to paint (search) (`clickToPaintMs.search`): relative > `20%` and absolute > `10 ms`
+
+**LCP breakdown definitions (informational only):**
+- **TTFB:** `navigation.responseStart`.
+- **Resource load delay:** `max(0, resource.startTime - TTFB)` (discovery/parse delay; note `web-vitals` `onLCP` folds queueing into `resourceLoadDelay` when `Timing-Allow-Origin` exposes `requestStart`).
+- **Request queue:** `max(0, effectiveRequestStart - resource.startTime)` where `effectiveRequestStart = requestStart || startTime` (connection/stream queueing; `0` when `requestStart` is unavailable).
+- **Resource load duration:** `max(0, resource.responseEnd - effectiveRequestStart)` (matches `web-vitals` `onLCP` fallback when `requestStart` is `0`).
+- **Element render delay:** `max(0, LCP - resource.responseEnd)` (or `LCP - TTFB` for text LCP).
+- HAR timings are **not** guaranteed to agree with these parts: Playwright's HAR omits `timings.blocked` and folds pre-`requestStart` queueing into `timings.receive`.
 
 </details>
 

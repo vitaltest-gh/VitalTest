@@ -15,7 +15,7 @@ Packet loss exceeds the verdict-capable threshold (>1%). Min, median, and max ar
 | Click to paint (add-to-cart) | 23.5 / 23.7 / 25.8 ms | 14.4 / 24.6 / 26.3 ms | No verdict (resilience) |
 | Click to paint (search) | 320.5 / 326.3 / 329.5 ms | 321.1 / 327.9 / 337.9 ms | No verdict (resilience) |
 
-**Environment:** shaping=`netem` · effective CPU slowdown median: base `4.19x`, head `4.26x` · invalid passes replaced: `0` (base 0, head 0) · CPU: `Intel(R) Xeon(R) Platinum 8573C` · preset: `c5-loss-3`.
+**Environment:** shaping=`netem` · CPU slowdown: requested `4x`, effective median base `4.19x`, head `4.26x` · invalid passes replaced: `0` (base 0, head 0) · CPU: `Intel(R) Xeon(R) Platinum 8573C` · preset: `c5-loss-3`.
 
 <details>
 <summary>Informational metrics &amp; LCP diagnostics</summary>
@@ -42,6 +42,14 @@ Packet loss exceeds the verdict-capable threshold (>1%). Min, median, and max ar
 - Transferred bytes (`totalTransferredKb`): relative > `5%` and absolute > `5 KB`
 - Click to paint (add-to-cart) (`clickToPaintMs.add-to-cart`): relative > `20%` and absolute > `10 ms`
 - Click to paint (search) (`clickToPaintMs.search`): relative > `20%` and absolute > `10 ms`
+
+**LCP breakdown definitions (informational only):**
+- **TTFB:** `navigation.responseStart`.
+- **Resource load delay:** `max(0, resource.startTime - TTFB)` (discovery/parse delay; note `web-vitals` `onLCP` folds queueing into `resourceLoadDelay` when `Timing-Allow-Origin` exposes `requestStart`).
+- **Request queue:** `max(0, effectiveRequestStart - resource.startTime)` where `effectiveRequestStart = requestStart || startTime` (connection/stream queueing; `0` when `requestStart` is unavailable).
+- **Resource load duration:** `max(0, resource.responseEnd - effectiveRequestStart)` (matches `web-vitals` `onLCP` fallback when `requestStart` is `0`).
+- **Element render delay:** `max(0, LCP - resource.responseEnd)` (or `LCP - TTFB` for text LCP).
+- HAR timings are **not** guaranteed to agree with these parts: Playwright's HAR omits `timings.blocked` and folds pre-`requestStart` queueing into `timings.receive`.
 
 </details>
 
