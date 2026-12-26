@@ -1,0 +1,46 @@
+name: VitalTest Dogfood PR Check
+
+on:
+  pull_request:
+    paths:
+      - "demo/site/**"
+
+permissions:
+  pull-requests: write
+  contents: read
+
+concurrency:
+  group: vitaltest-demo-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  vitaltest-demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository (action + presets)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (2026-07-20)
+
+      - name: Checkout base SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (2026-07-20)
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base-checkout
+
+      - name: Checkout head SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (2026-07-20)
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head-checkout
+
+      - name: Run VitalTest composite action (static mode)
+        uses: ./apps/action
+        with:
+          base-dir: base-checkout/demo/site
+          head-dir: head-checkout/demo/site
+          preset-file: fixtures/presets/flake/c1-rate-latency.json
+          pairs: "3"
+          shaping: auto
+          upload-reports: "true"
+          upload-har: "false"
