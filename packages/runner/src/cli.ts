@@ -132,6 +132,9 @@ program
   .option("--out <dir>", "Output directory for compare.json, compare.md, and HAR files", "./out")
   .option("--shaping <mode>", "Shaping mode: auto | netem | cdp | none", "auto")
   .option("--allow-host-shaping", "Allow tc netem outside a container (dangerous: can cut off SSH/network)")
+  .option("--base-ref <ref>", "Optional base git commit SHA or ref to record in compare.json")
+  .option("--head-ref <ref>", "Optional head git commit SHA or ref to record in compare.json")
+  .option("--run-url <url>", "Optional CI workflow run URL to record in compare.json")
   .action(async (rawOptions: Record<string, unknown>) => {
     const parsed = CompareCliOptionsSchema.safeParse(rawOptions);
     if (!parsed.success) {
@@ -158,6 +161,9 @@ program
         outDir: opts.out,
         shaping: opts.shaping,
         allowHostShaping: opts.allowHostShaping ?? false,
+        baseRef: opts.baseRef,
+        headRef: opts.headRef,
+        runUrl: opts.runUrl,
       });
       const wallTimeSec = ((Date.now() - startMs) / 1000).toFixed(1);
 

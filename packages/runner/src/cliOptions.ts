@@ -30,6 +30,9 @@ export const CompareCliOptionsSchema = z
     out: z.string().min(1),
     shaping: z.enum(["auto", "netem", "cdp", "none"]),
     allowHostShaping: z.boolean().optional(),
+    baseRef: z.string().min(1).optional(),
+    headRef: z.string().min(1).optional(),
+    runUrl: z.string().min(1).optional(),
   })
   .refine((opts) => Boolean(opts.preset) !== Boolean(opts.presetFile), {
     message: "Provide exactly one of --preset <name> or --preset-file <path>.",

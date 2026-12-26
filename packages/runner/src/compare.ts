@@ -45,6 +45,7 @@ import {
 } from "./compare.schema.js";
 import { buildEnvironmentBlock } from "./env.js";
 import { loadFlow, urlToFlow, type Flow } from "./flow/schema.js";
+import { computeResourceDiffFromHarFiles } from "./resourceDiff.js";
 import {
   isOomSuspectedError,
   loadPresetFile,
@@ -88,6 +89,48 @@ export interface CompareOptions {
   outDir: string;
   shaping: "auto" | "cdp" | "none" | "netem";
   allowHostShaping?: boolean;
+  baseRef?: string;
+  headRef?: string;
+  runUrl?: string;
+}
+
+function buildCompareContext(options: {
+  baseUrl: string | null;
+  headUrl: string | null;
+  baseRef?: string;
+  headRef?: string;
+  flowName: string;
+  runUrl?: string;
+}) {
+  const envBaseRef = process.env.VITALTEST_BASE_REF?.trim() || undefined;
+  const envHeadRef = process.env.VITALTEST_HEAD_REF?.trim() || undefined;
+  const envRunUrl = process.env.VITALTEST_RUN_URL?.trim() || undefined;
+  const ghRunUrl =
+    process.env.GITHUB_SERVER_URL &&
+    process.env.GITHUB_REPOSITORY &&
+    process.env.GITHUB_RUN_ID
+      ? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
+      : undefined;
+
+  const baseRef = options.baseRef?.trim() || envBaseRef;
+  const headRef = options.headRef?.trim() || envHeadRef;
+  const runUrl = options.runUrl?.trim() || envRunUrl || ghRunUrl;
+
+  const ctx: {
+    baseUrl?: string;
+    headUrl?: string;
+    baseRef?: string;
+    headRef?: string;
+    flowName?: string;
+    runUrl?: string;
+  } = {};
+  if (options.baseUrl) ctx.baseUrl = options.baseUrl;
+  if (options.headUrl) ctx.headUrl = options.headUrl;
+  if (baseRef) ctx.baseRef = baseRef;
+  if (headRef) ctx.headRef = headRef;
+  if (options.flowName) ctx.flowName = options.flowName;
+  if (runUrl) ctx.runUrl = runUrl;
+  return Object.keys(ctx).length > 0 ? ctx : undefined;
 }
 
 export function resolveTargetToFlow(input: string): Flow {
@@ -997,9 +1040,28 @@ export async function compareVitaltest(
     heapSampleIntervalMs: HEAP_SAMPLE_INTERVAL_MS,
   });
 
+  const resourceDiff = computeResourceDiffFromHarFiles({
+    baseHarPaths: combinedBaseValid
+      .filter((p) => p.harPath)
+      .map((p) => join(outDir, p.harPath!)),
+    headHarPaths: combinedHeadValid
+      .filter((p) => p.harPath)
+      .map((p) => join(outDir, p.harPath!)),
+  });
+
+  const context = buildCompareContext({
+    baseUrl: baseFirstGotoUrl,
+    headUrl: headFirstGotoUrl,
+    baseRef: options.baseRef,
+    headRef: options.headRef,
+    flowName: options.headFlow.name || options.baseFlow.name,
+    runUrl: options.runUrl,
+  });
+
   const candidate: CompareResult = {
     schemaVersion: 1,
     timestamp: new Date().toISOString(),
+    ...(context ? { context } : {}),
     lossRegime,
     confirmOnFlagTriggered,
     confirmExtraPairsRun,
@@ -1041,6 +1103,7 @@ export async function compareVitaltest(
     environment,
     metrics,
     lcpDiagnostics: lcpDiagnosticsSummary,
+    resourceDiff,
     passes: passResults,
     warnings,
   };

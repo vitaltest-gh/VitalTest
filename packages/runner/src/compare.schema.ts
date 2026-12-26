@@ -97,9 +97,43 @@ export const ComparePassRecordSchema = PassResultSchema.extend({
 });
 export type ComparePassRecord = z.infer<typeof ComparePassRecordSchema>;
 
+export const CompareContextSchema = z.strictObject({
+  baseUrl: z.string().optional(),
+  headUrl: z.string().optional(),
+  baseRef: z.string().optional(),
+  headRef: z.string().optional(),
+  flowName: z.string().optional(),
+  runUrl: z.string().optional(),
+});
+export type CompareContext = z.infer<typeof CompareContextSchema>;
+
+export const ResourceDiffRowSchema = z.strictObject({
+  key: z.string(),
+  method: z.string(),
+  url: z.string(),
+  resourceType: z.string(),
+  label: z.enum(["new", "removed", "larger", "smaller"]),
+  baseMedianBytes: z.number().nonnegative(),
+  headMedianBytes: z.number().nonnegative(),
+  deltaBytes: z.number(),
+  baseMedianKb: z.number().nonnegative(),
+  headMedianKb: z.number().nonnegative(),
+  deltaKb: z.number(),
+});
+
+export const ResourceDiffSchema = z.strictObject({
+  keyRule: z.string(),
+  thresholdKb: z.number().nonnegative(),
+  maxRows: z.number().int().positive(),
+  baseValidPasses: z.number().int().min(0),
+  headValidPasses: z.number().int().min(0),
+  rows: z.array(ResourceDiffRowSchema),
+});
+
 export const CompareResultSchema = z.strictObject({
   schemaVersion: z.literal(1),
   timestamp: z.string(),
+  context: CompareContextSchema.optional(),
   lossRegime: LossRegimeSchema,
   confirmOnFlagTriggered: z.boolean(),
   confirmExtraPairsRun: z.number().int().min(0),
@@ -140,6 +174,7 @@ export const CompareResultSchema = z.strictObject({
       }),
     })
     .optional(),
+  resourceDiff: ResourceDiffSchema.optional(),
   passes: z.array(ComparePassRecordSchema),
   warnings: z.array(z.string()),
 });
