@@ -18,6 +18,7 @@
  * - Size guard keeps the comment under 60,000 characters (GitHub limit: 65,536).
  */
 
+import { formatLcpAttributionMarkdown } from "./lcpAttribution.js";
 import { TRAI_ATTRIBUTION_TEXT } from "./traiAttribution.js";
 
 export const REPORT_MARKER = "<!-- vitaltest-pr-report -->";
@@ -29,10 +30,22 @@ export type MetricUnit = "ms" | "KB" | "MB" | "count";
 export interface CompareContextInput {
   baseUrl?: string;
   headUrl?: string;
+  baseLabel?: string;
+  headLabel?: string;
   baseRef?: string;
   headRef?: string;
   flowName?: string;
   runUrl?: string;
+  repoUrl?: string;
+}
+
+export interface ComparePhaseTimingsInput {
+  shapingMs?: number;
+  probeMs?: number;
+  warmupMs?: number;
+  passesMs?: number;
+  confirmMs?: number;
+  finalizeMs?: number;
 }
 
 export interface ResourceDiffRowInput {
@@ -154,6 +167,7 @@ export interface CompareResultInput {
   };
   base: {
     flowName: string;
+    stepCount?: number;
     requiredPairs: number;
     validPassCount: number;
     totalAttempts: number;
@@ -162,6 +176,7 @@ export interface CompareResultInput {
   };
   head: {
     flowName: string;
+    stepCount?: number;
     requiredPairs: number;
     validPassCount: number;
     totalAttempts: number;
@@ -201,6 +216,7 @@ export interface CompareResultInput {
     head: LcpSideDiagnosticsInput;
   };
   resourceDiff?: ResourceDiffInput;
+  phaseTimings?: ComparePhaseTimingsInput;
   passes: ComparePassInput[];
   warnings: string[];
 }
@@ -531,52 +547,107 @@ function buildHeadline(
   };
 }
 
+function isInternalContainerUrl(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === "base" || host === "head" || host === "probe";
+  } catch {
+    return false;
+  }
+}
+
+function deriveRepoUrl(ctx: CompareContextInput | undefined): string | null {
+  if (!ctx) return null;
+  if (ctx.repoUrl && ctx.repoUrl.trim().length > 0) {
+    return ctx.repoUrl.trim().replace(/\/+$/, "");
+  }
+  if (ctx.runUrl) {
+    const match = ctx.runUrl.match(/^(https?:\/\/[^/]+\/[^/]+\/[^/]+)\/actions\/runs\/\d+/);
+    if (match?.[1]) return match[1];
+  }
+  return null;
+}
+
+function formatCommitRef(
+  rawRef: string,
+  repoUrl: string | null,
+  showUrls: boolean
+): string {
+  const trimmed = rawRef.trim();
+  const isSha = /^[0-9a-f]{7,40}$/i.test(trimmed);
+  const display = isSha ? trimmed.slice(0, 7) : trimmed;
+  if (isSha && repoUrl && showUrls) {
+    return `[\`${display}\`](${repoUrl}/commit/${trimmed})`;
+  }
+  return `\`${escapeCell(display)}\``;
+}
+
 function buildRunContextLine(
   compare: CompareResultInput,
   showUrls: boolean
 ): string | null {
   const ctx = compare.context;
+  const repoUrl = deriveRepoUrl(ctx);
   const parts: string[] = [];
 
-  if (ctx?.baseUrl || ctx?.baseRef) {
-    const bits: string[] = [];
-    if (ctx.baseUrl) {
-      bits.push(
-        showUrls
-          ? `\`${escapeCell(redactUrlQuery(ctx.baseUrl))}\``
-          : "base URL (hidden)"
-      );
+  const formatSide = (
+    side: "base" | "head",
+    label: string | undefined,
+    url: string | undefined,
+    ref: string | undefined
+  ): string | null => {
+    const refPart = ref ? formatCommitRef(ref, repoUrl, showUrls) : null;
+    if (label && label.trim().length > 0) {
+      // If label already embeds the short ref (e.g. "static build of abc1234"), avoid duplicating it.
+      const cleanLabel = escapeCell(label.trim());
+      const shortRef = ref && /^[0-9a-f]{7,40}$/i.test(ref.trim()) ? ref.trim().slice(0, 7) : null;
+      if (shortRef && cleanLabel.includes(shortRef) && ref && repoUrl && showUrls) {
+        return `${side} ${cleanLabel.replace(shortRef, `[\`${shortRef}\`](${repoUrl}/commit/${ref.trim()})`)}`;
+      }
+      if (refPart && !(shortRef && cleanLabel.includes(shortRef))) {
+        return `${side} ${cleanLabel} (${refPart})`;
+      }
+      return `${side} ${cleanLabel}`;
     }
-    if (ctx.baseRef) bits.push(`(\`${escapeCell(ctx.baseRef)}\`)`);
-    parts.push(showUrls || !ctx.baseUrl ? `base ${bits.join(" ")}` : bits.join(" "));
-  }
-  if (ctx?.headUrl || ctx?.headRef) {
-    const bits: string[] = [];
-    if (ctx.headUrl) {
-      bits.push(
-        showUrls
-          ? `\`${escapeCell(redactUrlQuery(ctx.headUrl))}\``
-          : "head URL (hidden)"
-      );
+    if (url) {
+      if (!showUrls) {
+        return refPart ? `${side} URL (hidden) (${refPart})` : `${side} URL (hidden)`;
+      }
+      if (isInternalContainerUrl(url)) {
+        return refPart ? `${side} (${refPart})` : `${side} (static build)`;
+      }
+      const safe = `\`${escapeCell(redactUrlQuery(url))}\``;
+      return refPart ? `${side} ${safe} (${refPart})` : `${side} ${safe}`;
     }
-    if (ctx.headRef) bits.push(`(\`${escapeCell(ctx.headRef)}\`)`);
-    parts.push(showUrls || !ctx.headUrl ? `head ${bits.join(" ")}` : bits.join(" "));
-  }
-  if (ctx?.flowName) {
-    if (!showUrls && (ctx.flowName.startsWith("url:") || /https?:\/\//i.test(ctx.flowName))) {
+    if (refPart) return `${side} (${refPart})`;
+    return null;
+  };
+
+  const basePart = formatSide("base", ctx?.baseLabel, ctx?.baseUrl, ctx?.baseRef);
+  const headPart = formatSide("head", ctx?.headLabel, ctx?.headUrl, ctx?.headRef);
+  if (basePart) parts.push(basePart);
+  if (headPart) parts.push(headPart);
+
+  const isSingleGoto =
+    compare.head.stepCount === 1 ||
+    compare.base.stepCount === 1 ||
+    Boolean(ctx?.flowName?.startsWith("url:"));
+  if (isSingleGoto) {
+    if (ctx?.baseUrl || ctx?.headUrl || ctx?.baseLabel || ctx?.headLabel || ctx?.flowName) {
+      parts.push("flow `page load`");
+    }
+  } else if (ctx?.flowName) {
+    if (!showUrls && /https?:\/\//i.test(ctx.flowName)) {
       parts.push("flow URL (hidden)");
     } else {
-      const safeFlowName = ctx.flowName.startsWith("url:")
-        ? `url:${redactUrlQuery(ctx.flowName.slice(4))}`
-        : ctx.flowName;
-      parts.push(`flow \`${escapeCell(safeFlowName)}\``);
+      parts.push(`flow \`${escapeCell(ctx.flowName)}\``);
     }
   }
+
   parts.push(`preset \`${escapeCell(compare.environment.preset.name)}\``);
   if (ctx?.runUrl) {
     if (showUrls) {
-      const safeRunUrl = redactUrlQuery(ctx.runUrl);
-      parts.push(`[workflow run](${safeRunUrl})`);
+      parts.push(`[workflow run](${redactUrlQuery(ctx.runUrl)})`);
     } else {
       parts.push("workflow run (hidden)");
     }
@@ -656,9 +727,14 @@ function buildResourceDiffDetails(
     lines.push("|---|---|---|---:|---:|---:|");
     for (const r of diff.rows) {
       const sign = r.deltaKb >= 0 ? "+" : "";
-      const requestLabel = showUrls
-        ? r.key
-        : `${r.method} ${extractPathOnly(r.url)}`;
+      let requestLabel: string;
+      if (r.url.startsWith("(site)")) {
+        requestLabel = `${r.method} ${r.url.slice("(site)".length) || "/"}`;
+      } else if (showUrls && !isInternalContainerUrl(r.url)) {
+        requestLabel = r.key;
+      } else {
+        requestLabel = `${r.method} ${extractPathOnly(r.url)}`;
+      }
       lines.push(
         `| \`${escapeCell(requestLabel)}\` | ${escapeCell(r.resourceType)} | ${r.label} | ${r.baseMedianKb.toFixed(1)} KB | ${r.headMedianKb.toFixed(1)} KB | ${sign}${r.deltaKb.toFixed(1)} KB |`
       );
@@ -666,10 +742,10 @@ function buildResourceDiffDetails(
   }
   lines.push("");
   const keyRuleNote = showUrls
-    ? escapeCell(diff.keyRule)
-    : "method + path (origin and query string hidden)";
+    ? "Grouped by method + path; the page's own origin is treated as the same site on both sides (moved resources appear as removed + new; query string dropped)."
+    : "Grouped by method + path; the page's own origin is treated as the same site on both sides (third-party origins and query strings hidden; moved resources appear as removed + new).";
   lines.push(
-    `_Grouped by ${keyRuleNote}. Per-side median across valid passes (base=${diff.baseValidPasses}, head=${diff.headValidPasses}); missing entries count as 0. Entries without sizes and non-network schemes (blob:, data:, etc.) are ignored. Showing up to ${diff.maxRows} rows with |Δ| >= ${diff.thresholdKb} KB._`
+    `_${keyRuleNote} Per-side median across valid passes (base=${diff.baseValidPasses}, head=${diff.headValidPasses}); missing entries count as 0. Entries without sizes and non-network schemes (blob:, data:, etc.) are ignored. Showing up to ${diff.maxRows} rows with |Δ| >= ${diff.thresholdKb} KB._`
   );
   lines.push("");
   lines.push("</details>");
@@ -713,8 +789,11 @@ function buildInformationalDetails(
       `| head | ${fmtNum(h.ttfbMs, "ms")} | ${fmtNum(h.resourceLoadDelayMs, "ms")} | ${fmtNum(h.requestQueueMs ?? null, "ms")} | ${fmtNum(h.resourceLoadDurationMs, "ms")} | ${fmtNum(h.elementRenderDelayMs, "ms")} | ${h.distinctElements} | ${h.changedPasses} |`
     );
     if (b.identities.length > 0 || h.identities.length > 0) {
-      const fmtId = (id: string) =>
-        `\`${escapeCell(showUrls ? id : redactLcpIdentity(id))}\``;
+      const fmtId = (id: string) => {
+        const shouldHideOrigin =
+          !showUrls || /https?:\/\/(?:base|head|probe)(?::\d+)?\//i.test(id);
+        return `\`${escapeCell(shouldHideOrigin ? redactLcpIdentity(id) : id)}\``;
+      };
       parts.push("");
       parts.push(
         `- Base LCP element(s): ${b.identities.map(fmtId).join(", ") || "n/a"}`
@@ -865,6 +944,7 @@ export function renderComment(
     .filter((s): s is string => Boolean(s))
     .join("\n\n");
   const verdictTable = buildVerdictTable(compare);
+  const lcpAttributionBlock = formatLcpAttributionMarkdown(compare);
   const envLine = buildEnvironmentLine(compare, showUrls);
   let resourceDiffBlock = buildResourceDiffDetails(compare, showUrls);
   let infoDetails = buildInformationalDetails(compare, showUrls);
@@ -889,6 +969,7 @@ export function renderComment(
     REPORT_MARKER,
     headlineBlock,
     verdictTable,
+    lcpAttributionBlock,
     resourceDiffBlock,
     envLine,
     infoDetails,
@@ -910,6 +991,7 @@ export function renderComment(
       REPORT_MARKER,
       headlineBlock,
       verdictTable,
+      lcpAttributionBlock,
       resourceDiffBlock,
       envLine,
       infoDetails,
@@ -932,6 +1014,7 @@ export function renderComment(
       REPORT_MARKER,
       headlineBlock,
       verdictTable,
+      lcpAttributionBlock,
       resourceDiffBlock,
       envLine,
       infoDetails,
@@ -954,6 +1037,7 @@ export function renderComment(
       REPORT_MARKER,
       headlineBlock,
       verdictTable,
+      lcpAttributionBlock,
       resourceDiffBlock,
       envLine,
       infoDetails,
@@ -970,6 +1054,7 @@ export function renderComment(
       REPORT_MARKER,
       headlineBlock,
       verdictTable,
+      lcpAttributionBlock,
       resourceDiffBlock,
       envLine,
       infoDetails,

@@ -100,12 +100,24 @@ export type ComparePassRecord = z.infer<typeof ComparePassRecordSchema>;
 export const CompareContextSchema = z.strictObject({
   baseUrl: z.string().optional(),
   headUrl: z.string().optional(),
+  baseLabel: z.string().optional(),
+  headLabel: z.string().optional(),
   baseRef: z.string().optional(),
   headRef: z.string().optional(),
   flowName: z.string().optional(),
   runUrl: z.string().optional(),
+  repoUrl: z.string().optional(),
 });
 export type CompareContext = z.infer<typeof CompareContextSchema>;
+
+export const ComparePhaseTimingsSchema = z.strictObject({
+  shapingMs: z.number().min(0).optional(),
+  probeMs: z.number().min(0).optional(),
+  warmupMs: z.number().min(0).optional(),
+  passesMs: z.number().min(0).optional(),
+  confirmMs: z.number().min(0).optional(),
+  finalizeMs: z.number().min(0).optional(),
+});
 
 export const ResourceDiffRowSchema = z.strictObject({
   key: z.string(),
@@ -177,6 +189,7 @@ export const CompareResultSchema = z.strictObject({
     })
     .optional(),
   resourceDiff: ResourceDiffSchema.optional(),
+  phaseTimings: ComparePhaseTimingsSchema.optional(),
   passes: z.array(ComparePassRecordSchema),
   warnings: z.array(z.string()),
 });

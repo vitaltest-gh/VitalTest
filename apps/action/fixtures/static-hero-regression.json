@@ -1,0 +1,1790 @@
+{
+  "schemaVersion": 1,
+  "timestamp": "2026-12-26T19:16:49.490Z",
+  "context": {
+    "baseUrl": "http://base:8080/",
+    "headUrl": "http://head:8080/",
+    "baseLabel": "static build of 38af117",
+    "headLabel": "static build of abcdef0",
+    "baseRef": "38af117000000000000000000000000000000000",
+    "headRef": "abcdef0000000000000000000000000000000000",
+    "flowName": "url:http://head:8080/",
+    "runUrl": "https://github.com/org/demo/actions/runs/12345",
+    "repoUrl": "https://github.com/org/demo"
+  },
+  "lossRegime": "loss-free",
+  "confirmOnFlagTriggered": true,
+  "confirmExtraPairsRun": 3,
+  "overallVerdict": "REGRESSION",
+  "inconclusiveReason": null,
+  "ruleParameters": {
+    "metrics": {
+      "totalTransferredKb": {
+        "tier": "verdict",
+        "unit": "KB",
+        "relThreshold": 0.05,
+        "absFloor": 5,
+        "regimes": {
+          "loss-free": "verdict",
+          "low": "verdict",
+          "resilience": "noVerdict"
+        }
+      },
+      "lcpMs": {
+        "tier": "verdict",
+        "unit": "ms",
+        "relThreshold": 0.1,
+        "absFloor": 50,
+        "regimes": {
+          "loss-free": "verdict",
+          "low": "confirmRequired",
+          "resilience": "noVerdict"
+        }
+      },
+      "fcpMs": {
+        "tier": "verdict",
+        "unit": "ms",
+        "relThreshold": 0.1,
+        "absFloor": 50,
+        "regimes": {
+          "loss-free": "verdict",
+          "low": "confirmRequired",
+          "resilience": "noVerdict"
+        }
+      },
+      "tbtMs": {
+        "tier": "cpu-gated",
+        "unit": "ms",
+        "relThreshold": 0.1,
+        "absFloor": 50,
+        "regimes": {
+          "loss-free": "verdict",
+          "low": "verdict",
+          "resilience": "noVerdict"
+        }
+      },
+      "longTaskCount": {
+        "tier": "informational",
+        "unit": "count",
+        "relThreshold": 0,
+        "absFloor": 0,
+        "regimes": {
+          "loss-free": "informational",
+          "low": "informational",
+          "resilience": "informational"
+        }
+      },
+      "longTaskTotalMs": {
+        "tier": "informational",
+        "unit": "ms",
+        "relThreshold": 0,
+        "absFloor": 0,
+        "regimes": {
+          "loss-free": "informational",
+          "low": "informational",
+          "resilience": "informational"
+        }
+      },
+      "jsHeapPeakMb": {
+        "tier": "informational",
+        "unit": "MB",
+        "relThreshold": 0.2,
+        "absFloor": 0.5,
+        "regimes": {
+          "loss-free": "informational",
+          "low": "informational",
+          "resilience": "informational"
+        }
+      }
+    },
+    "clickDefault": {
+      "tier": "verdict",
+      "unit": "ms",
+      "relThreshold": 0.2,
+      "absFloor": 10,
+      "regimes": {
+        "loss-free": "verdict",
+        "low": "verdict",
+        "resilience": "noVerdict"
+      }
+    },
+    "confirmExtraPairs": 3,
+    "maxConfirmExtraPairs": 3,
+    "separationAlpha": 0.05,
+    "lowLossMaxPct": 1,
+    "maxCpuThrottleRetriesPerSide": 5
+  },
+  "base": {
+    "flowName": "url:http://base:8080/",
+    "stepCount": 1,
+    "requiredPairs": 6,
+    "validPassCount": 6,
+    "totalAttempts": 8,
+    "cpuThrottleRetryCount": 2,
+    "insufficientValidPasses": false,
+    "allCpuThrottleVerified": true
+  },
+  "head": {
+    "flowName": "url:http://head:8080/",
+    "stepCount": 1,
+    "requiredPairs": 6,
+    "validPassCount": 6,
+    "totalAttempts": 9,
+    "cpuThrottleRetryCount": 3,
+    "insufficientValidPasses": false,
+    "allCpuThrottleVerified": true
+  },
+  "environment": {
+    "preset": {
+      "name": "c1-rate-latency",
+      "schemaVersion": 1,
+      "verified": false,
+      "source": "",
+      "origin": "custom",
+      "path": "/tmp/vitaltest-preset/c1-rate-latency.json"
+    },
+    "shapingMethod": "netem",
+    "shapingFallbackReason": null,
+    "appliedLimits": {
+      "memoryMb": 2048,
+      "cpus": 2,
+      "source": "cgroup-v2"
+    },
+    "notApplied": [],
+    "shapingProbe": {
+      "probeTarget": "probe:8080",
+      "probeSource": "sidecar",
+      "downloadProbeUrl": "http://probe:8080/__vitaltest/probe.bin",
+      "baselineRttMs": 1.16,
+      "shapedRttMs": 156.09,
+      "expectedRttMs": 150,
+      "rttDeltaPct": 4.1,
+      "achievedDownloadKbps": 3564.3,
+      "expectedDownloadKbps": 4087,
+      "downloadProbeBytes": 3145728,
+      "warnings": []
+    },
+    "versions": {
+      "node": "v24.24.0",
+      "playwright": "1.65.2",
+      "chromium": "159.0.8154.6"
+    },
+    "host": {
+      "platform": "linux",
+      "arch": "x64",
+      "osRelease": "7.0.0-48-generic",
+      "cpuModel": "13th Gen Intel(R) Core(TM) i5-13450HX",
+      "cpuCores": 6,
+      "totalMemoryMb": 5407
+    },
+    "cpuBenchmark": {
+      "workload": "sha256-chain-50000-iterations",
+      "runsMs": [
+        55.675832000000014,
+        59.904147999999964,
+        55.267870000000016,
+        55.423812,
+        81.67194400000005
+      ],
+      "medianMs": 55.675832000000014
+    },
+    "heapSampleIntervalMs": 100
+  },
+  "metrics": [
+    {
+      "metric": "lcpMs",
+      "unit": "ms",
+      "tier": "verdict",
+      "regimePolicy": "verdict",
+      "confirmRequired": false,
+      "floor": 50,
+      "relativeThreshold": 0.1,
+      "baseMedian": 1106,
+      "headMedian": 1682,
+      "deltaAbs": 576,
+      "deltaPct": 52.08,
+      "nBase": 6,
+      "nHead": 6,
+      "pValue": 0.002165,
+      "practicalFlag": true,
+      "separationFlag": true,
+      "baseSpread": {
+        "min": 1052,
+        "median": 1106,
+        "max": 1140,
+        "values": [
+          1116,
+          1100,
+          1104,
+          1140,
+          1108,
+          1052
+        ]
+      },
+      "headSpread": {
+        "min": 1624,
+        "median": 1682,
+        "max": 1720,
+        "values": [
+          1668,
+          1648,
+          1720,
+          1716,
+          1624,
+          1696
+        ]
+      },
+      "firstRoundVerdict": "REGRESSION",
+      "finalVerdict": "REGRESSION",
+      "reason": null
+    },
+    {
+      "metric": "fcpMs",
+      "unit": "ms",
+      "tier": "verdict",
+      "regimePolicy": "verdict",
+      "confirmRequired": false,
+      "floor": 50,
+      "relativeThreshold": 0.1,
+      "baseMedian": 580,
+      "headMedian": 584,
+      "deltaAbs": 4,
+      "deltaPct": 0.69,
+      "nBase": 6,
+      "nHead": 6,
+      "pValue": 0.969697,
+      "practicalFlag": false,
+      "separationFlag": false,
+      "baseSpread": {
+        "min": 572,
+        "median": 580,
+        "max": 612,
+        "values": [
+          576,
+          572,
+          584,
+          612,
+          596,
+          572
+        ]
+      },
+      "headSpread": {
+        "min": 536,
+        "median": 584,
+        "max": 636,
+        "values": [
+          572,
+          556,
+          636,
+          620,
+          536,
+          596
+        ]
+      },
+      "firstRoundVerdict": "UNCHANGED",
+      "finalVerdict": "UNCHANGED",
+      "reason": null
+    },
+    {
+      "metric": "tbtMs",
+      "unit": "ms",
+      "tier": "cpu-gated",
+      "regimePolicy": "verdict",
+      "confirmRequired": false,
+      "floor": 50,
+      "relativeThreshold": 0.1,
+      "baseMedian": 0,
+      "headMedian": 0,
+      "deltaAbs": 0,
+      "deltaPct": 0,
+      "nBase": 6,
+      "nHead": 6,
+      "pValue": 1,
+      "practicalFlag": false,
+      "separationFlag": false,
+      "baseSpread": {
+        "min": 0,
+        "median": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "headSpread": {
+        "min": 0,
+        "median": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "firstRoundVerdict": "UNCHANGED",
+      "finalVerdict": "UNCHANGED",
+      "reason": null
+    },
+    {
+      "metric": "longTaskCount",
+      "unit": "count",
+      "tier": "informational",
+      "regimePolicy": "informational",
+      "confirmRequired": false,
+      "floor": 0,
+      "relativeThreshold": 0,
+      "baseMedian": 0,
+      "headMedian": 0,
+      "deltaAbs": 0,
+      "deltaPct": null,
+      "nBase": 6,
+      "nHead": 6,
+      "pValue": 1,
+      "practicalFlag": false,
+      "separationFlag": false,
+      "baseSpread": {
+        "min": 0,
+        "median": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "headSpread": {
+        "min": 0,
+        "median": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "firstRoundVerdict": "INFORMATIONAL",
+      "finalVerdict": "INFORMATIONAL",
+      "reason": "Informational metric only (never emits a verdict)."
+    },
+    {
+      "metric": "longTaskTotalMs",
+      "unit": "ms",
+      "tier": "informational",
+      "regimePolicy": "informational",
+      "confirmRequired": false,
+      "floor": 0,
+      "relativeThreshold": 0,
+      "baseMedian": 0,
+      "headMedian": 0,
+      "deltaAbs": 0,
+      "deltaPct": null,
+      "nBase": 6,
+      "nHead": 6,
+      "pValue": 1,
+      "practicalFlag": false,
+      "separationFlag": false,
+      "baseSpread": {
+        "min": 0,
+        "median": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "headSpread": {
+        "min": 0,
+        "median": 0,
+        "max": 0,
+        "values": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "firstRoundVerdict": "INFORMATIONAL",
+      "finalVerdict": "INFORMATIONAL",
+      "reason": "Informational metric only (never emits a verdict)."
+    },
+    {
+      "metric": "totalTransferredKb",
+      "unit": "KB",
+      "tier": "verdict",
+      "regimePolicy": "verdict",
+      "confirmRequired": false,
+      "floor": 5,
+      "relativeThreshold": 0.05,
+      "baseMedian": 80.8994140625,
+      "headMedian": 332.345703125,
+      "deltaAbs": 251.4463,
+      "deltaPct": 310.81,
+      "nBase": 6,
+      "nHead": 6,
+      "pValue": 0.002165,
+      "practicalFlag": true,
+      "separationFlag": true,
+      "baseSpread": {
+        "min": 80.8994140625,
+        "median": 80.8994140625,
+        "max": 80.8994140625,
+        "values": [
+          80.8994140625,
+          80.8994140625,
+          80.8994140625,
+          80.8994140625,
+          80.8994140625,
+          80.8994140625
+        ]
+      },
+      "headSpread": {
+        "min": 332.345703125,
+        "median": 332.345703125,
+        "max": 332.345703125,
+        "values": [
+          332.345703125,
+          332.345703125,
+          332.345703125,
+          332.345703125,
+          332.345703125,
+          332.345703125
+        ]
+      },
+      "firstRoundVerdict": "REGRESSION",
+      "finalVerdict": "REGRESSION",
+      "reason": null
+    },
+    {
+      "metric": "jsHeapPeakMb",
+      "unit": "MB",
+      "tier": "informational",
+      "regimePolicy": "informational",
+      "confirmRequired": false,
+      "floor": 0.5,
+      "relativeThreshold": 0.2,
+      "baseMedian": 1.5007781982421875,
+      "headMedian": 1.55865478515625,
+      "deltaAbs": 0.0579,
+      "deltaPct": 3.86,
+      "nBase": 6,
+      "nHead": 6,
+      "pValue": 0.093074,
+      "practicalFlag": false,
+      "separationFlag": false,
+      "baseSpread": {
+        "min": 1.4554672241210938,
+        "median": 1.5007781982421875,
+        "max": 1.6856956481933594,
+        "values": [
+          1.4554672241210938,
+          1.5173492431640625,
+          1.6856956481933594,
+          1.4839019775390625,
+          1.5445976257324219,
+          1.4842071533203125
+        ]
+      },
+      "headSpread": {
+        "min": 1.5214195251464844,
+        "median": 1.55865478515625,
+        "max": 1.7101974487304688,
+        "values": [
+          1.5214195251464844,
+          1.5569953918457031,
+          1.5326576232910156,
+          1.5603141784667969,
+          1.7101974487304688,
+          1.6350898742675781
+        ]
+      },
+      "firstRoundVerdict": "INFORMATIONAL",
+      "finalVerdict": "INFORMATIONAL",
+      "reason": "Informational metric only (never emits a verdict)."
+    }
+  ],
+  "lcpDiagnostics": {
+    "base": {
+      "ttfbMs": 335.5,
+      "resourceLoadDelayMs": 27.55,
+      "requestQueueMs": 161.4,
+      "resourceLoadDurationMs": 569.15,
+      "elementRenderDelayMs": 10.45,
+      "distinctElements": 1,
+      "changedPasses": 0,
+      "identities": [
+        "IMG#hero-img (http://base:8080/hero.bmp)"
+      ]
+    },
+    "head": {
+      "ttfbMs": 336.25,
+      "resourceLoadDelayMs": 24.75,
+      "requestQueueMs": 159.3,
+      "resourceLoadDurationMs": 1124.1999999999998,
+      "elementRenderDelayMs": 11.45,
+      "distinctElements": 1,
+      "changedPasses": 0,
+      "identities": [
+        "IMG#hero-img (http://head:8080/hero.bmp)"
+      ]
+    }
+  },
+  "resourceDiff": {
+    "keyRule": "method + path; the page's own origin is treated as the same site on both sides",
+    "thresholdKb": 1,
+    "maxRows": 10,
+    "baseValidPasses": 6,
+    "headValidPasses": 6,
+    "rows": [
+      {
+        "key": "GET (site)/hero.bmp",
+        "method": "GET",
+        "url": "(site)/hero.bmp",
+        "resourceType": "image",
+        "label": "larger",
+        "baseMedianBytes": 80063,
+        "headMedianBytes": 337544,
+        "deltaBytes": 257481,
+        "baseMedianKb": 78.19,
+        "headMedianKb": 329.63,
+        "deltaKb": 251.45
+      }
+    ]
+  },
+  "phaseTimings": {
+    "shapingMs": 73,
+    "probeMs": 7842,
+    "warmupMs": 4046,
+    "passesMs": 39970,
+    "confirmMs": 28968
+  },
+  "passes": [
+    {
+      "pass": 1,
+      "attempt": 1,
+      "valid": false,
+      "invalidReason": "Pre-flow effective CPU slowdown 1.06x outside [2.8x, 5.6x] for requested 4x.",
+      "lcpMs": 1068,
+      "fcpMs": 560,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://base:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 316.5,
+          "resourceLoadDelayMs": 32.5,
+          "requestQueueMs": 159,
+          "resourceLoadDurationMs": 551.5,
+          "elementRenderDelayMs": 8.5
+        },
+        "resourceTiming": {
+          "startTime": 349,
+          "requestStart": 508,
+          "responseEnd": 1059.5
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.4836463928222656,
+      "heapSamples": 17,
+      "totalTransferredKb": 80.8994140625,
+      "harTransferredKb": 80.8994140625,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 80.8994140625,
+        "harKb": 80.8994140625,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 500,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://base:8080",
+      "requestCount": 4,
+      "harPath": "invalid/base-attempt-1.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 61.6,
+        "preMs": 65.19999999925494,
+        "postMs": 58.29999999701977,
+        "preEffectiveSlowdown": 1.06,
+        "postEffectiveSlowdown": 0.95,
+        "cpuThrottleVerified": false,
+        "invalidReason": "Pre-flow effective CPU slowdown 1.06x outside [2.8x, 5.6x] for requested 4x."
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [
+        "INVALID PASS (base slot 1, excluded): Pre-flow effective CPU slowdown 1.06x outside [2.8x, 5.6x] for requested 4x."
+      ],
+      "side": "base",
+      "round": "initial",
+      "slot": 1
+    },
+    {
+      "pass": 2,
+      "attempt": 2,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1116,
+      "fcpMs": 576,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://base:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 334,
+          "resourceLoadDelayMs": 30.8,
+          "requestQueueMs": 172.1,
+          "resourceLoadDurationMs": 568.9,
+          "elementRenderDelayMs": 10.2
+        },
+        "resourceTiming": {
+          "startTime": 364.8,
+          "requestStart": 536.9,
+          "responseEnd": 1105.8
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.4554672241210938,
+      "heapSamples": 19,
+      "totalTransferredKb": 80.8994140625,
+      "harTransferredKb": 80.8994140625,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 80.8994140625,
+        "harKb": 80.8994140625,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 502,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://base:8080",
+      "requestCount": 4,
+      "harPath": "base-attempt-2.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 60,
+        "preMs": 220.5,
+        "postMs": 205.5,
+        "preEffectiveSlowdown": 3.67,
+        "postEffectiveSlowdown": 3.42,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "initial",
+      "slot": 1
+    },
+    {
+      "pass": 3,
+      "attempt": 1,
+      "valid": false,
+      "invalidReason": "Pre-flow effective CPU slowdown 1.12x outside [2.8x, 5.6x] for requested 4x.",
+      "lcpMs": 1640,
+      "fcpMs": 552,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://head:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 318.1,
+          "resourceLoadDelayMs": 32.8,
+          "requestQueueMs": 159,
+          "resourceLoadDurationMs": 1115.9,
+          "elementRenderDelayMs": 14.2
+        },
+        "resourceTiming": {
+          "startTime": 350.9,
+          "requestStart": 509.9,
+          "responseEnd": 1625.8
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.78094482421875,
+      "heapSamples": 23,
+      "totalTransferredKb": 332.345703125,
+      "harTransferredKb": 332.345703125,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 332.345703125,
+        "harKb": 332.345703125,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 502,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://head:8080",
+      "requestCount": 4,
+      "harPath": "invalid/head-attempt-1.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 57.5,
+        "preMs": 64.19999999925494,
+        "postMs": 289.8999999985099,
+        "preEffectiveSlowdown": 1.12,
+        "postEffectiveSlowdown": 5.04,
+        "cpuThrottleVerified": false,
+        "invalidReason": "Pre-flow effective CPU slowdown 1.12x outside [2.8x, 5.6x] for requested 4x."
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [
+        "INVALID PASS (head slot 1, excluded): Pre-flow effective CPU slowdown 1.12x outside [2.8x, 5.6x] for requested 4x."
+      ],
+      "side": "head",
+      "round": "initial",
+      "slot": 1
+    },
+    {
+      "pass": 4,
+      "attempt": 2,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1668,
+      "fcpMs": 572,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://head:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 324,
+          "resourceLoadDelayMs": 34.8,
+          "requestQueueMs": 160.3,
+          "resourceLoadDurationMs": 1135.3,
+          "elementRenderDelayMs": 13.6
+        },
+        "resourceTiming": {
+          "startTime": 358.8,
+          "requestStart": 519.1,
+          "responseEnd": 1654.4
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.5214195251464844,
+      "heapSamples": 25,
+      "totalTransferredKb": 332.345703125,
+      "harTransferredKb": 332.345703125,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 332.345703125,
+        "harKb": 332.345703125,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 511,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://head:8080",
+      "requestCount": 4,
+      "harPath": "head-attempt-2.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 64.1,
+        "preMs": 272.8999999985099,
+        "postMs": 255.40000000223517,
+        "preEffectiveSlowdown": 4.26,
+        "postEffectiveSlowdown": 3.98,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "initial",
+      "slot": 1
+    },
+    {
+      "pass": 5,
+      "attempt": 3,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1648,
+      "fcpMs": 556,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://head:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 329.2,
+          "resourceLoadDelayMs": 25.6,
+          "requestQueueMs": 158.3,
+          "resourceLoadDurationMs": 1120.3,
+          "elementRenderDelayMs": 14.6
+        },
+        "resourceTiming": {
+          "startTime": 354.8,
+          "requestStart": 513.1,
+          "responseEnd": 1633.4
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.5569953918457031,
+      "heapSamples": 25,
+      "totalTransferredKb": 332.345703125,
+      "harTransferredKb": 332.345703125,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 332.345703125,
+        "harKb": 332.345703125,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 501,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://head:8080",
+      "requestCount": 4,
+      "harPath": "head-attempt-3.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 64.1,
+        "preMs": 220.40000000223517,
+        "postMs": 296,
+        "preEffectiveSlowdown": 3.44,
+        "postEffectiveSlowdown": 4.62,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "initial",
+      "slot": 2
+    },
+    {
+      "pass": 6,
+      "attempt": 3,
+      "valid": false,
+      "invalidReason": "Post-flow effective CPU slowdown 1.04x outside [2.8x, 5.6x] for requested 4x.",
+      "lcpMs": 1068,
+      "fcpMs": 552,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://base:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 316.7,
+          "resourceLoadDelayMs": 24.4,
+          "requestQueueMs": 156.8,
+          "resourceLoadDurationMs": 564.4,
+          "elementRenderDelayMs": 5.7
+        },
+        "resourceTiming": {
+          "startTime": 341.1,
+          "requestStart": 497.9,
+          "responseEnd": 1062.3
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.4841957092285156,
+      "heapSamples": 20,
+      "totalTransferredKb": 80.8994140625,
+      "harTransferredKb": 80.8994140625,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 80.8994140625,
+        "harKb": 80.8994140625,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 512,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://base:8080",
+      "requestCount": 4,
+      "harPath": "invalid/base-attempt-3.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 61.8,
+        "preMs": 257.80000000074506,
+        "postMs": 64.29999999701977,
+        "preEffectiveSlowdown": 4.17,
+        "postEffectiveSlowdown": 1.04,
+        "cpuThrottleVerified": false,
+        "invalidReason": "Post-flow effective CPU slowdown 1.04x outside [2.8x, 5.6x] for requested 4x."
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [
+        "INVALID PASS (base slot 2, excluded): Post-flow effective CPU slowdown 1.04x outside [2.8x, 5.6x] for requested 4x."
+      ],
+      "side": "base",
+      "round": "initial",
+      "slot": 2
+    },
+    {
+      "pass": 7,
+      "attempt": 4,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1100,
+      "fcpMs": 572,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://base:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 337,
+          "resourceLoadDelayMs": 28,
+          "requestQueueMs": 157.7,
+          "resourceLoadDurationMs": 569.4,
+          "elementRenderDelayMs": 7.9
+        },
+        "resourceTiming": {
+          "startTime": 365,
+          "requestStart": 522.7,
+          "responseEnd": 1092.1
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.5173492431640625,
+      "heapSamples": 19,
+      "totalTransferredKb": 80.8994140625,
+      "harTransferredKb": 80.8994140625,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 80.8994140625,
+        "harKb": 80.8994140625,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 502,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://base:8080",
+      "requestCount": 4,
+      "harPath": "base-attempt-4.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 59.4,
+        "preMs": 229.59999999776483,
+        "postMs": 185.10000000149012,
+        "preEffectiveSlowdown": 3.87,
+        "postEffectiveSlowdown": 3.12,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "initial",
+      "slot": 2
+    },
+    {
+      "pass": 8,
+      "attempt": 5,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1104,
+      "fcpMs": 584,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://base:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 338.9,
+          "resourceLoadDelayMs": 27.1,
+          "requestQueueMs": 159.5,
+          "resourceLoadDurationMs": 570.4,
+          "elementRenderDelayMs": 8.1
+        },
+        "resourceTiming": {
+          "startTime": 366,
+          "requestStart": 525.5,
+          "responseEnd": 1095.9
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.6856956481933594,
+      "heapSamples": 19,
+      "totalTransferredKb": 80.8994140625,
+      "harTransferredKb": 80.8994140625,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 80.8994140625,
+        "harKb": 80.8994140625,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 501,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://base:8080",
+      "requestCount": 4,
+      "harPath": "base-attempt-5.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 60.9,
+        "preMs": 238,
+        "postMs": 271.69999999925494,
+        "preEffectiveSlowdown": 3.91,
+        "postEffectiveSlowdown": 4.46,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "initial",
+      "slot": 3
+    },
+    {
+      "pass": 9,
+      "attempt": 4,
+      "valid": false,
+      "invalidReason": "Pre-flow effective CPU slowdown 1.19x outside [2.8x, 5.6x] for requested 4x.",
+      "lcpMs": 1656,
+      "fcpMs": 572,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://head:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 321.8,
+          "resourceLoadDelayMs": 32.6,
+          "requestQueueMs": 163.9,
+          "resourceLoadDurationMs": 1128.3,
+          "elementRenderDelayMs": 9.4
+        },
+        "resourceTiming": {
+          "startTime": 354.4,
+          "requestStart": 518.3,
+          "responseEnd": 1646.6
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.6384658813476562,
+      "heapSamples": 23,
+      "totalTransferredKb": 332.345703125,
+      "harTransferredKb": 332.345703125,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 332.345703125,
+        "harKb": 332.345703125,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 501,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://head:8080",
+      "requestCount": 4,
+      "harPath": "invalid/head-attempt-4.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 59.9,
+        "preMs": 71.5,
+        "postMs": 58.900000002235174,
+        "preEffectiveSlowdown": 1.19,
+        "postEffectiveSlowdown": 0.98,
+        "cpuThrottleVerified": false,
+        "invalidReason": "Pre-flow effective CPU slowdown 1.19x outside [2.8x, 5.6x] for requested 4x."
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [
+        "INVALID PASS (head slot 3, excluded): Pre-flow effective CPU slowdown 1.19x outside [2.8x, 5.6x] for requested 4x."
+      ],
+      "side": "head",
+      "round": "initial",
+      "slot": 3
+    },
+    {
+      "pass": 10,
+      "attempt": 5,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1720,
+      "fcpMs": 636,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://head:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 390.5,
+          "resourceLoadDelayMs": 26.6,
+          "requestQueueMs": 176.9,
+          "resourceLoadDurationMs": 1113.8,
+          "elementRenderDelayMs": 12.2
+        },
+        "resourceTiming": {
+          "startTime": 417.1,
+          "requestStart": 594,
+          "responseEnd": 1707.8
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.5326576232910156,
+      "heapSamples": 26,
+      "totalTransferredKb": 332.345703125,
+      "harTransferredKb": 332.345703125,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 332.345703125,
+        "harKb": 332.345703125,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 502,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://head:8080",
+      "requestCount": 4,
+      "harPath": "head-attempt-5.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 61.2,
+        "preMs": 238.10000000149012,
+        "postMs": 239.19999999925494,
+        "preEffectiveSlowdown": 3.89,
+        "postEffectiveSlowdown": 3.91,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "initial",
+      "slot": 3
+    },
+    {
+      "pass": 11,
+      "attempt": 6,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1716,
+      "fcpMs": 620,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://head:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 365.3,
+          "resourceLoadDelayMs": 21.8,
+          "requestQueueMs": 193.2,
+          "resourceLoadDurationMs": 1125.3,
+          "elementRenderDelayMs": 10.4
+        },
+        "resourceTiming": {
+          "startTime": 387.1,
+          "requestStart": 580.3,
+          "responseEnd": 1705.6
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.5603141784667969,
+      "heapSamples": 26,
+      "totalTransferredKb": 332.345703125,
+      "harTransferredKb": 332.345703125,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 332.345703125,
+        "harKb": 332.345703125,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 505,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://head:8080",
+      "requestCount": 4,
+      "harPath": "head-attempt-6.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 62.4,
+        "preMs": 251,
+        "postMs": 196.10000000149012,
+        "preEffectiveSlowdown": 4.02,
+        "postEffectiveSlowdown": 3.14,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "confirm",
+      "slot": 4
+    },
+    {
+      "pass": 12,
+      "attempt": 6,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1140,
+      "fcpMs": 612,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://base:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 328.1,
+          "resourceLoadDelayMs": 16.3,
+          "requestQueueMs": 204.6,
+          "resourceLoadDurationMs": 578.9,
+          "elementRenderDelayMs": 12.1
+        },
+        "resourceTiming": {
+          "startTime": 344.4,
+          "requestStart": 549,
+          "responseEnd": 1127.9
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.4839019775390625,
+      "heapSamples": 19,
+      "totalTransferredKb": 80.8994140625,
+      "harTransferredKb": 80.8994140625,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 80.8994140625,
+        "harKb": 80.8994140625,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 514,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://base:8080",
+      "requestCount": 4,
+      "harPath": "base-attempt-6.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 60.7,
+        "preMs": 253.60000000149012,
+        "postMs": 215.90000000223517,
+        "preEffectiveSlowdown": 4.18,
+        "postEffectiveSlowdown": 3.56,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "confirm",
+      "slot": 4
+    },
+    {
+      "pass": 13,
+      "attempt": 7,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1108,
+      "fcpMs": 596,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://base:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 353.4,
+          "resourceLoadDelayMs": 28.2,
+          "requestQueueMs": 163.3,
+          "resourceLoadDurationMs": 551.7,
+          "elementRenderDelayMs": 11.4
+        },
+        "resourceTiming": {
+          "startTime": 381.6,
+          "requestStart": 544.9,
+          "responseEnd": 1096.6
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.5445976257324219,
+      "heapSamples": 19,
+      "totalTransferredKb": 80.8994140625,
+      "harTransferredKb": 80.8994140625,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 80.8994140625,
+        "harKb": 80.8994140625,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 503,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://base:8080",
+      "requestCount": 4,
+      "harPath": "base-attempt-7.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 62.3,
+        "preMs": 198.30000000074506,
+        "postMs": 222.10000000149012,
+        "preEffectiveSlowdown": 3.18,
+        "postEffectiveSlowdown": 3.57,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "confirm",
+      "slot": 5
+    },
+    {
+      "pass": 14,
+      "attempt": 7,
+      "valid": false,
+      "invalidReason": "Post-flow effective CPU slowdown 2.64x outside [2.8x, 5.6x] for requested 4x.",
+      "lcpMs": 1664,
+      "fcpMs": 560,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://head:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 320.3,
+          "resourceLoadDelayMs": 23,
+          "requestQueueMs": 157,
+          "resourceLoadDurationMs": 1150.7,
+          "elementRenderDelayMs": 13
+        },
+        "resourceTiming": {
+          "startTime": 343.3,
+          "requestStart": 500.3,
+          "responseEnd": 1651
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.5372848510742188,
+      "heapSamples": 24,
+      "totalTransferredKb": 332.345703125,
+      "harTransferredKb": 332.345703125,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 332.345703125,
+        "harKb": 332.345703125,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 507,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://head:8080",
+      "requestCount": 4,
+      "harPath": "invalid/head-attempt-7.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 61.7,
+        "preMs": 284.19999999925494,
+        "postMs": 162.69999999925494,
+        "preEffectiveSlowdown": 4.61,
+        "postEffectiveSlowdown": 2.64,
+        "cpuThrottleVerified": false,
+        "invalidReason": "Post-flow effective CPU slowdown 2.64x outside [2.8x, 5.6x] for requested 4x."
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [
+        "INVALID PASS (head slot 5, excluded): Post-flow effective CPU slowdown 2.64x outside [2.8x, 5.6x] for requested 4x."
+      ],
+      "side": "head",
+      "round": "confirm",
+      "slot": 5
+    },
+    {
+      "pass": 15,
+      "attempt": 8,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1624,
+      "fcpMs": 536,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://head:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 314,
+          "resourceLoadDelayMs": 21.3,
+          "requestQueueMs": 154.9,
+          "resourceLoadDurationMs": 1123.1,
+          "elementRenderDelayMs": 10.7
+        },
+        "resourceTiming": {
+          "startTime": 335.3,
+          "requestStart": 490.2,
+          "responseEnd": 1613.3
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.7101974487304688,
+      "heapSamples": 25,
+      "totalTransferredKb": 332.345703125,
+      "harTransferredKb": 332.345703125,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 332.345703125,
+        "harKb": 332.345703125,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 500,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://head:8080",
+      "requestCount": 4,
+      "harPath": "head-attempt-8.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 61.5,
+        "preMs": 249.10000000149012,
+        "postMs": 251.40000000223517,
+        "preEffectiveSlowdown": 4.05,
+        "postEffectiveSlowdown": 4.09,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "confirm",
+      "slot": 5
+    },
+    {
+      "pass": 16,
+      "attempt": 9,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1696,
+      "fcpMs": 596,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://head:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 343.3,
+          "resourceLoadDelayMs": 23.9,
+          "requestQueueMs": 157.4,
+          "resourceLoadDurationMs": 1160.7,
+          "elementRenderDelayMs": 10.7
+        },
+        "resourceTiming": {
+          "startTime": 367.2,
+          "requestStart": 524.6,
+          "responseEnd": 1685.3
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.6350898742675781,
+      "heapSamples": 25,
+      "totalTransferredKb": 332.345703125,
+      "harTransferredKb": 332.345703125,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 332.345703125,
+        "harKb": 332.345703125,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 500,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://head:8080",
+      "requestCount": 4,
+      "harPath": "head-attempt-9.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 61,
+        "preMs": 188.60000000149012,
+        "postMs": 234.09999999776483,
+        "preEffectiveSlowdown": 3.09,
+        "postEffectiveSlowdown": 3.84,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "head",
+      "round": "confirm",
+      "slot": 6
+    },
+    {
+      "pass": 17,
+      "attempt": 8,
+      "valid": true,
+      "invalidReason": null,
+      "lcpMs": 1052,
+      "fcpMs": 572,
+      "tbtMs": 0,
+      "longTaskCount": 0,
+      "longTaskTotalMs": 0,
+      "lcpDiagnostics": {
+        "element": {
+          "tag": "IMG",
+          "id": "hero-img",
+          "url": "http://base:8080/hero.bmp",
+          "size": 26543
+        },
+        "subParts": {
+          "ttfbMs": 317.6,
+          "resourceLoadDelayMs": 20.8,
+          "requestQueueMs": 155.8,
+          "resourceLoadDurationMs": 547.1,
+          "elementRenderDelayMs": 10.7
+        },
+        "resourceTiming": {
+          "startTime": 338.4,
+          "requestStart": 494.2,
+          "responseEnd": 1041.3
+        }
+      },
+      "clickToPaintMs": {},
+      "jsHeapPeakMb": 1.4842071533203125,
+      "heapSamples": 19,
+      "totalTransferredKb": 80.8994140625,
+      "harTransferredKb": 80.8994140625,
+      "transferVerified": true,
+      "transferReconciliation": {
+        "cdpKb": 80.8994140625,
+        "harKb": 80.8994140625,
+        "diffPct": 0,
+        "status": "OK",
+        "skipped": {},
+        "unmeasuredCount": 0,
+        "unmeasured": []
+      },
+      "settleReason": "idle",
+      "settleMs": 506,
+      "ignoredInFlight": {},
+      "inFlightRequests": [],
+      "documentStatus": 200,
+      "documentOrigin": "http://base:8080",
+      "requestCount": 4,
+      "harPath": "base-attempt-8.har",
+      "cpuThrottle": {
+        "requestedRate": 4,
+        "baselineMs": 58.4,
+        "preMs": 236.30000000074506,
+        "postMs": 215.59999999776483,
+        "preEffectiveSlowdown": 4.05,
+        "postEffectiveSlowdown": 3.69,
+        "cpuThrottleVerified": true,
+        "invalidReason": null
+      },
+      "oomSuspected": false,
+      "error": null,
+      "warnings": [],
+      "side": "base",
+      "round": "confirm",
+      "slot": 6
+    }
+  ],
+  "warnings": [
+    "Replaced invalid passes due to CPU throttle verification/crash (base retries=2, head retries=3).",
+    "Preset \"c1-rate-latency\" uses unverified placeholder values (provenance.verified=false).",
+    "base attempt 1 (initial): INVALID PASS (base slot 1, excluded): Pre-flow effective CPU slowdown 1.06x outside [2.8x, 5.6x] for requested 4x.",
+    "head attempt 1 (initial): INVALID PASS (head slot 1, excluded): Pre-flow effective CPU slowdown 1.12x outside [2.8x, 5.6x] for requested 4x.",
+    "base attempt 3 (initial): INVALID PASS (base slot 2, excluded): Post-flow effective CPU slowdown 1.04x outside [2.8x, 5.6x] for requested 4x.",
+    "head attempt 4 (initial): INVALID PASS (head slot 3, excluded): Pre-flow effective CPU slowdown 1.19x outside [2.8x, 5.6x] for requested 4x.",
+    "head attempt 7 (confirm): INVALID PASS (head slot 5, excluded): Post-flow effective CPU slowdown 2.64x outside [2.8x, 5.6x] for requested 4x."
+  ]
+}
