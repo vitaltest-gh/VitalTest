@@ -202,8 +202,14 @@ Two clean GitHub-hosted runner runs verified `sch_netem` + `ifb`, Docker + `tc n
 **1.5 — DONE (engine built; thresholds unvalidated): paired comparison engine (`vitaltest compare`)**
 CLI `vitaltest compare --base <url|flow> --head <url|flow> --preset|--preset-file <p> [--pairs 3] [--out dir] [--shaping auto|netem|cdp|none]` with ABBA scheduling, per-side warmup and CPU-throttle retry, confirm-on-flag (`+3` extra pairs), loss-regime gating (`loss-free` / `low` / `resilience`), `compare.json` + `compare.md`, and manual `aa-test.yml` / `ab-test.yml` validation workflows.
 
-**1.5b — CURRENT: per-metric thresholds and graded regressions**
-Replaces the single `20%` relative threshold with a per-metric `{ relThreshold, absFloor, regimes }` rule table (`totalTransferredKb` `5% / 5 KB`; `lcpMs`/`fcpMs` `10% / 50 ms`, `confirmRequired` under low loss; `tbtMs` `10% / 50 ms`, throttle-verified passes only; `clickToPaintMs.*` `20% / 10 ms`; `jsHeapPeakMb` informational), adds graded fixture variants (`payload-100k`, `payload-50k`, `task-half`, `click-5`, `click-10`), updates `aa-test.yml` and `ab-test.yml` summaries (`variants` input, minimum-detectable table, per-metric A/A FP rate, median `head/base` effective CPU slowdown ratio). Thresholds are chosen from the EPYC 7763 study and are **NOT yet validated**.
+**1.5b — DONE (validation runs complete; evidence recorded below): per-metric thresholds and graded regressions**
+Replaces the single `20%` relative threshold with a per-metric `{ relThreshold, absFloor, regimes }` rule table (`totalTransferredKb` `5% / 5 KB`; `lcpMs`/`fcpMs` `10% / 50 ms`, `confirmRequired` under low loss; `tbtMs` `10% / 50 ms`, throttle-verified passes only; `clickToPaintMs.*` `20% / 10 ms`; `jsHeapPeakMb` informational), adds graded fixture variants (`payload-100k`, `payload-50k`, `task-half`, `click-5`, `click-10`), updates `aa-test.yml` and `ab-test.yml` summaries. Validation evidence:
+- **A/A on `Xeon 8573C` (`20` comparisons per condition):** `c1` `0/20` flagged; `c4` `4/20` flagged in round 1 and `1/20` after confirm-on-flag.
+- **A/B on `Xeon 6973P-C` (`10` comparisons per cell):** detected `click` `+79.5 ms` and `+20.4 ms` `10/10` but `+1.6 ms` `0/10`; `payload` `+422 ms` LCP `10/10`, `+208 ms` and `+108 ms` LCP `0/10` (bytes caught the `+100 KB` payload `10/10` and missed `+51 KB` at `4.9%` vs a `5%` threshold); `+1` task TBT `9/10`, `half-task` `0/10`.
+- **Thresholds were NOT retuned on this data.**
+
+**1.5c — CURRENT: trust fix, long-task informational metrics, and real-page A/A workflow**
+Fixes `compare` so any insufficient valid passes (round 1 or confirm round) forces EVERY verdict metric to `INCONCLUSIVE` (never `UNCHANGED`), records informational `longTaskCount` and `longTaskTotalMs` (excluding probe windows) next to `tbtMs` in `compare.md`, adds `--max-parallel 1` politeness guard + `documentStatus` / `requestCount` capture, and adds manual `.github/workflows/realpage-aa.yml` (authorized sites only).
 
 **1.6 — filmstrip**
 Screencast frames via CDP, select the frame at or before each of 1/3/5/7/9s (screencast only emits on visual change), stitch with ffmpeg into one compressed image.
@@ -216,4 +222,4 @@ A developer can point the CLI at a real multi-step flow, get trustworthy median 
 
 ## 9. Current focus
 
-**Step 1.3 DONE (network shaping only). Step 1.3b DONE (VM-specific instability confirmed; per-pass safeguard active). Step 1.3c DONE (two clean GitHub runner runs verified netem + teardown + CPU verification). Step 1.4/1.4b studies complete. Step 1.5 engine built. Current: Step 1.5b (per-metric thresholds + graded regressions; thresholds NOT yet validated).** Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone". Next after Step 1.5b: Step 1.6 (filmstrip).
+**Step 1.3 DONE (network shaping only). Step 1.3b DONE (VM-specific instability confirmed; per-pass safeguard active). Step 1.3c DONE (two clean GitHub runner runs verified netem + teardown + CPU verification). Step 1.4/1.4b studies complete. Step 1.5 engine built. Step 1.5b validation runs recorded (thresholds NOT retuned). Current: Step 1.5c (trust fix, long-task informational metrics, real-page A/A workflow).** Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone". Next after Step 1.5c: Step 1.6 (filmstrip).
