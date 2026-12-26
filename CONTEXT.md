@@ -34,9 +34,9 @@ A pre-merge web performance and mobile-resilience testing tool for **real Indian
 
 | Phase | Deliverable | Status |
 |---|---|---|
-| **1** | Standalone runner CLI (see section 8). No GitHub, no database. | **CURRENT** |
-| 2 | `apps/action`: GitHub Action + idempotent PR comment (baseline via GitHub artifact/cache, no DB) | later |
-| 3 | `apps/api`: thin Fastify + Drizzle + Supabase for baselines and API keys | later |
+| **1** | Standalone runner CLI (see section 8). No GitHub, no database. | **done** |
+| **2** | `apps/action`: GitHub Action + idempotent PR comment (paired design needs no stored baselines) | **CURRENT** |
+| 3 | `apps/api`: optional thin Fastify + Drizzle + Supabase (history, API keys, billing) | optional / later |
 | 4 | `packages/analyzer`: git diff parser + Vercel AI SDK + Zod validation | later |
 | 5 | Razorpay billing + landing page, then trend dashboard | later |
 
@@ -218,8 +218,12 @@ Scheme-aware non-throwing HAR reconciliation (`OK` / `OK_WITH_UNMEASURED` / `MIS
 - **Decision (Option A):** Replace Playwright's `waitForLoadState("networkidle")` with our own `waitForNetworkQuiet` helper installed before the first navigation, counting only `http:`/`https:` requests and ignoring `NON_NETWORK_SCHEMES` (shared with HAR reconciliation) plus `websocket` and `eventsource` resource types. `media` and everything else stay counted.
 - **Real-page A/A evidence (`https://www.demoblaze.com/`, `EPYC 7763`, preset `c1-rate-latency`, `10` comparisons, `24` min):** `10/10` valid; first-round flags `5/10`, final verdicts `3/10` (`2` `REGRESSION`, `1` `IMPROVEMENT`, `2` `UNCONFIRMED`), all on `lcpMs`; LCP head-minus-base deltas ranged `-300..+486 ms` (`-17.7%..+33.0%`, median `-64 ms`); `fcpMs`, `tbtMs`, and `totalTransferredKb` produced no flags (bytes within `±0.57%`). A fixed threshold cannot fix this (would need `>35%`); the rule lacks a noise estimate.
 
-**1.5e — CURRENT: noise-aware verdicts, LCP diagnostics, and offline replay**
-Adds exact two-sided Mann-Whitney U test on midranks (`separation.ts`), gates final verdicts after confirm-on-flag on practical rule AND `p < COMPARE_SEPARATION_ALPHA` (`0.05`, unvalidated; else `"UNCONFIRMED (within noise)"`), records informational LCP element + web.dev sub-parts diagnostics, and replays stored `data/samples/{realpage,aa,ab}` comparisons offline via `scripts/replay-verdicts.ts`. Existing thresholds and floors are unchanged.
+**1.5e — DONE (in-sample replay recorded; live `lcpDiagnostics` verified `diff = 0.00 ms`): noise-aware verdicts, LCP diagnostics, and offline replay**
+Adds exact two-sided Mann-Whitney U test on midranks (`separation.ts`), gates final verdicts after confirm-on-flag on practical rule AND `p < COMPARE_SEPARATION_ALPHA` (`0.05`, kept; else `"UNCONFIRMED (within noise)"`), records informational LCP element + web.dev sub-parts diagnostics (verified live on local fixture and `demoblaze.com`, `diff = 0.00 ms` on `6/6` passes), and replays stored `data/samples/{realpage,aa,ab}` comparisons offline via `scripts/replay-verdicts.ts`.
+- **In-sample replay results (`160/160` exact OLD-rule match, `0` mismatches):** real-page A/A (`demoblaze`, `EPYC 7763`) any-verdict `30% → 0/10` at `α = 0.05`; A/A `1%` loss `1/20 → 0/20`; A/B `c1` detection unchanged; `1%` loss payload-LCP `9/10 → 7/10`; real-page detection power **NOT measured**; `ALPHA = 0.05` kept. Existing thresholds and floors are unchanged.
+
+**2.1 — CURRENT: PR comment renderer (`apps/action`)**
+Pure `renderComment(compare)` (with `<!-- vitaltest-pr-report -->` marker, honesty rules, collapsed informational & how-to-read blocks, environment line, assumptions footer, resilience mode, and 60,000-char size guard), idempotent `upsertComment()` with pagination, foreign-comment protection, 403 fork fallback, and secret redaction, plus CLI (`render` / `comment --dry-run`). No Action wrapper, no Docker publishing, no API, no DB.
 
 **1.6 — filmstrip**
 Screencast frames via CDP, select the frame at or before each of 1/3/5/7/9s (screencast only emits on visual change), stitch with ffmpeg into one compressed image.
@@ -232,4 +236,4 @@ A developer can point the CLI at a real multi-step flow, get trustworthy median 
 
 ## 9. Current focus
 
-**Step 1.3 DONE (network shaping only). Step 1.3b DONE (VM-specific instability confirmed; per-pass safeguard active). Step 1.3c DONE (two clean GitHub runner runs verified netem + teardown + CPU verification). Step 1.4/1.4b studies complete. Step 1.5 engine built. Step 1.5b validation runs recorded (thresholds NOT retuned). Step 1.5c–1.5d real-page robustness & Option A verified. Current: Step 1.5e (noise-aware verdicts, LCP diagnostics, offline replay).** Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone". Next after Step 1.5e: Step 1.6 (filmstrip).
+**Phase 1 DONE (1.1–1.5e verified; Step 1.6 filmstrip deferred). Current: Phase 2, Step 2.1 (`apps/action` PR comment renderer + idempotent upsert).** Because the paired design needs no stored baselines, Phase 3 (API/DB) is optional (history, API keys, billing). Claim wording for CPU: "CPU throttling is verified per pass and effective slowdown is reported" — never "emulates a specific phone".
