@@ -1,0 +1,227 @@
+name: Real-Page A/A Check (Step 1.5c - authorized sites only)
+
+# IMPORTANT: Only run this workflow against sites you own or have explicit
+# permission to test. Runs strictly sequentially (--max-parallel 1) with a
+# 5-second sleep between comparisons.
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "Target http(s) URL (ONLY run against sites you own or have permission to test)"
+        required: true
+        type: string
+      preset:
+        description: "Preset file from fixtures/presets/flake/"
+        required: false
+        default: "c1-rate-latency"
+        type: choice
+        options:
+          - c1-rate-latency
+          - c2-jitter
+          - c3-loss-0-5
+          - c4-loss-1
+          - c5-loss-3
+      repeats:
+        description: "Number of A/A comparisons (1 to 20)"
+        required: false
+        default: "10"
+        type: string
+      steps:
+        description: "Optional repo-relative JSON flow file path (default: one-step goto of url)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: realpage-aa
+  cancel-in-progress: false
+
+jobs:
+  realpage-aa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (2026-07-20)
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (2026-11-03)
+        with:
+          version: "12.27.0"
+
+      - name: Set up Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (2026-12-02)
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate inputs and record environment
+        env:
+          TARGET_URL: ${{ inputs.url }}
+          PRESET_NAME: ${{ inputs.preset }}
+          REPEATS_INPUT: ${{ inputs.repeats }}
+          STEPS_PATH: ${{ inputs.steps }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$REPEATS_INPUT" =~ ^[0-9]+$ ]] || [ "$REPEATS_INPUT" -lt 1 ] || [ "$REPEATS_INPUT" -gt 20 ]; then
+            echo "Invalid repeats input '$REPEATS_INPUT': must be an integer between 1 and 20." >&2
+            exit 1
+          fi
+          if ! [[ "$TARGET_URL" =~ ^https?:// ]]; then
+            echo "Invalid url input '$TARGET_URL': must start with http:// or https://." >&2
+            exit 1
+          fi
+          if [ -n "$STEPS_PATH" ]; then
+            if [[ "$STEPS_PATH" == /* ]] || [[ "$STEPS_PATH" == *".."* ]] || [ ! -f "$STEPS_PATH" ]; then
+              echo "Invalid steps flow path '$STEPS_PATH': must be an existing repo-relative JSON file." >&2
+              exit 1
+            fi
+          fi
+
+          {
+            echo "> **Authorization notice:** Only run against sites you own or have permission to test."
+            echo ""
+            echo "### Runner environment"
+            echo '```text'
+            echo "uname -r: $(uname -r)"
+            echo "nproc: $(nproc)"
+            echo "CPU: $(grep -m1 'model name' /proc/cpuinfo || echo unknown)"
+            echo "docker: $(docker --version)"
+            echo "url: $TARGET_URL"
+            echo "preset: $PRESET_NAME"
+            echo "repeats: $REPEATS_INPUT"
+            echo "steps: ${STEPS_PATH:-<one-step goto>}"
+            echo "max-parallel: 1"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check kernel modules (sch_netem, ifb)
+        run: |
+          set +e
+          sudo modprobe sch_netem
+          NETEM_RC=$?
+          sudo modprobe ifb numifbs=1
+          IFB_RC=$?
+          LSMOD_OUT="$(lsmod | grep -E 'netem|ifb')"
+          set -e
+
+          if [ "$NETEM_RC" -ne 0 ] || [ "$IFB_RC" -ne 0 ]; then
+            echo "ERROR: Required kernel module(s) unavailable (sch_netem=$NETEM_RC, ifb=$IFB_RC)." >&2
+            echo "> **ERROR:** sch_netem=$NETEM_RC, ifb=$IFB_RC unavailable on runner." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          {
+            echo "### Kernel modules"
+            echo '```text'
+            echo "modprobe sch_netem exit code: $NETEM_RC"
+            echo "modprobe ifb numifbs=1 exit code: $IFB_RC"
+            echo "$LSMOD_OUT"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Build runner Docker image
+        run: docker build -f docker/runner.Dockerfile -t vitaltest-runner:1.65.2 .
+
+      - name: Run real-page A/A comparisons (--max-parallel 1, 5s pause)
+        env:
+          TARGET_URL: ${{ inputs.url }}
+          PRESET_NAME: ${{ inputs.preset }}
+          REPEATS_INPUT: ${{ inputs.repeats }}
+          STEPS_PATH: ${{ inputs.steps }}
+        run: |
+          set -euo pipefail
+          IMAGE="vitaltest-runner:1.65.2"
+          OUT_ROOT="out/realpage-aa"
+          mkdir -p "$OUT_ROOT"
+          LOG_TSV="$OUT_ROOT/run-log.tsv"
+          printf "repeat\texit_code\tduration_s\tstarted_at\n" > "$LOG_TSV"
+
+          PRESET_ABS="$PWD/fixtures/presets/flake/$PRESET_NAME.json"
+          if [ ! -f "$PRESET_ABS" ]; then
+            echo "Error: preset file not found: $PRESET_ABS" >&2
+            exit 1
+          fi
+          LIMITS="$(node -e 'const fs=require("node:fs"); const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); console.log(p.device.memoryMb+" "+p.device.cpus);' "$PRESET_ABS")"
+          MEM_MB="${LIMITS%% *}"
+          CPUS="${LIMITS##* }"
+
+          TMP_FLOW=""
+          cleanup_tmp() {
+            if [ -n "$TMP_FLOW" ] && [ -f "$TMP_FLOW" ]; then
+              rm -f "$TMP_FLOW"
+            fi
+          }
+          trap cleanup_tmp EXIT
+
+          if [ -n "$STEPS_PATH" ]; then
+            FLOW_ABS="$PWD/$STEPS_PATH"
+            DOCKER_FLOW_ARGS=(-v "$FLOW_ABS:/tmp/vitaltest-flow.json:ro")
+            TARGET_ARG="/tmp/vitaltest-flow.json"
+          else
+            DOCKER_FLOW_ARGS=()
+            TARGET_ARG="$TARGET_URL"
+          fi
+
+          for ((r = 1; r <= REPEATS_INPUT; r += 1)); do
+            REP_TAG="$(printf "rep-%02d" "$r")"
+            RUN_OUT="$PWD/$OUT_ROOT/$REP_TAG"
+            mkdir -p "$RUN_OUT"
+            STARTED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+            T0="$(date +%s)"
+            echo "=== [$STARTED_AT] Repeat $r/$REPEATS_INPUT ($REP_TAG) ==="
+
+            set +e
+            docker run --rm --init --ipc=host \
+              --memory "${MEM_MB}m" \
+              --cpus "$CPUS" \
+              --cap-add=NET_ADMIN \
+              -v "$RUN_OUT:/app/out" \
+              -v "$PRESET_ABS:/tmp/vitaltest-preset/$PRESET_NAME.json:ro" \
+              "${DOCKER_FLOW_ARGS[@]}" \
+              "$IMAGE" compare \
+                --base "$TARGET_ARG" \
+                --head "$TARGET_ARG" \
+                --preset-file "/tmp/vitaltest-preset/$PRESET_NAME.json" \
+                --pairs 3 \
+                --max-parallel 1 \
+                --shaping netem \
+                --out /app/out > "$RUN_OUT/runner.log" 2>&1
+            RC=$?
+            set -e
+
+            DUR="$(( $(date +%s) - T0 ))"
+            echo "$RC" > "$RUN_OUT/exit-code.txt"
+            printf "%d\t%d\t%d\t%s\n" "$r" "$RC" "$DUR" "$STARTED_AT" >> "$LOG_TSV"
+            echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Finished $REP_TAG exit=$RC duration=${DUR}s"
+
+            if [ "$r" -lt "$REPEATS_INPUT" ]; then
+              sleep 5
+            fi
+          done
+
+      - name: Summarize real-page A/A results
+        if: always()
+        run: |
+          if [ -d out/realpage-aa ]; then
+            packages/runner/node_modules/.bin/tsx scripts/summarize-compare.ts --mode realpage-aa --dir out/realpage-aa | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No out/realpage-aa directory found." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload out/realpage-aa artifact (including invalid HARs)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (2026-10-07)
+        with:
+          name: realpage-aa-out
+          path: out/realpage-aa/
+          if-no-files-found: warn
+          retention-days: 14
