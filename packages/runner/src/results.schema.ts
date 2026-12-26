@@ -40,6 +40,25 @@ export const TransferReconciliationSchema = z.strictObject({
   unmeasured: z.array(UnmeasuredHarEntrySchema),
 });
 
+export const LcpElementInfoSchema = z.strictObject({
+  tag: z.string().nullable(),
+  id: z.string().nullable(),
+  url: z.string().nullable(),
+  size: z.number().nullable(),
+});
+
+export const LcpSubPartsSchema = z.strictObject({
+  ttfbMs: z.number().min(0).nullable(),
+  resourceLoadDelayMs: z.number().min(0).nullable(),
+  resourceLoadDurationMs: z.number().min(0).nullable(),
+  elementRenderDelayMs: z.number().min(0).nullable(),
+});
+
+export const LcpDiagnosticsSchema = z.strictObject({
+  element: LcpElementInfoSchema.nullable(),
+  subParts: LcpSubPartsSchema.nullable(),
+});
+
 export const PassResultSchema = z.strictObject({
   pass: z.number().int().min(1),
   attempt: z.number().int().min(1),
@@ -50,6 +69,7 @@ export const PassResultSchema = z.strictObject({
   tbtMs: z.number().nullable(),
   longTaskCount: z.number().int().min(0),
   longTaskTotalMs: z.number().min(0).nullable(),
+  lcpDiagnostics: LcpDiagnosticsSchema.nullable().optional(),
   clickToPaintMs: z.record(z.string(), z.number().nullable()),
   jsHeapPeakMb: z.number().nullable(),
   heapSamples: z.number().int().min(0),

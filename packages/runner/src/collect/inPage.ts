@@ -1,4 +1,9 @@
 import type { BrowserContext, Page } from "playwright";
+import {
+  computeLcpBreakdown,
+  type LcpDiagnostics,
+  type LcpElementInfo,
+} from "./lcpBreakdown.js";
 
 export const CLICK_MUTATION_TIMEOUT_MS = 5000;
 
@@ -13,6 +18,19 @@ export interface InPageMetrics {
   tbtMs: number | null;
   longTaskCount: number;
   longTaskTotalMs: number | null;
+  lcpDiagnostics: LcpDiagnostics;
+  warnings: string[];
+}
+
+interface RawInPageMetrics {
+  lcpMs: number | null;
+  fcpMs: number | null;
+  tbtMs: number | null;
+  longTaskCount: number;
+  longTaskTotalMs: number | null;
+  lcpElement: LcpElementInfo | null;
+  lcpNavResponseStartMs: number | null;
+  lcpResourceTiming: { requestStart: number; responseEnd: number } | null;
   warnings: string[];
 }
 
@@ -21,7 +39,7 @@ declare global {
     __vitaltest?: {
       armClickMeasure: (label: string, timeoutMs: number) => void;
       awaitClickMeasure: (label: string) => Promise<ClickMeasureResult>;
-      getMetrics: () => InPageMetrics;
+      getMetrics: () => RawInPageMetrics;
     };
   }
 }
@@ -46,6 +64,7 @@ declare global {
 const IN_PAGE_COLLECTOR_SCRIPT = String.raw`
 (function () {
   var lcpMs = null;
+  var lcpElement = null;
   var fcpMs = null;
   var longTasks = [];
   var warnings = [];
@@ -56,6 +75,12 @@ const IN_PAGE_COLLECTOR_SCRIPT = String.raw`
       var last = entries[entries.length - 1];
       if (last) {
         lcpMs = last.startTime;
+        lcpElement = {
+          tag: last.element && last.element.tagName ? last.element.tagName : null,
+          id: last.element && last.element.id ? last.element.id : null,
+          url: last.url ? last.url : null,
+          size: typeof last.size === "number" ? last.size : null,
+        };
       }
     });
     lcpObserver.observe({ type: "largest-contentful-paint", buffered: true });
@@ -204,12 +229,38 @@ const IN_PAGE_COLLECTOR_SCRIPT = String.raw`
         longTaskTotalMs = totalDuration;
       }
 
+      var lcpNavResponseStartMs = null;
+      var lcpResourceTiming = null;
+      try {
+        var navEntries = performance.getEntriesByType("navigation");
+        if (navEntries && navEntries.length > 0 && typeof navEntries[0].responseStart === "number") {
+          lcpNavResponseStartMs = navEntries[0].responseStart;
+        }
+      } catch (e) {}
+      try {
+        if (lcpElement && lcpElement.url) {
+          var resEntries = performance.getEntriesByType("resource");
+          for (var r = resEntries.length - 1; r >= 0; r -= 1) {
+            if (resEntries[r].name === lcpElement.url) {
+              lcpResourceTiming = {
+                requestStart: resEntries[r].requestStart,
+                responseEnd: resEntries[r].responseEnd,
+              };
+              break;
+            }
+          }
+        }
+      } catch (e) {}
+
       return {
         lcpMs: lcpMs,
         fcpMs: fcpMs,
         tbtMs: tbtMs,
         longTaskCount: longTaskCount,
         longTaskTotalMs: longTaskTotalMs,
+        lcpElement: lcpElement,
+        lcpNavResponseStartMs: lcpNavResponseStartMs,
+        lcpResourceTiming: lcpResourceTiming,
         warnings: localWarnings,
       };
     },
@@ -248,7 +299,7 @@ export async function awaitClickMeasure(
 }
 
 export async function collectInPageMetrics(page: Page): Promise<InPageMetrics> {
-  return page.evaluate(() => {
+  const raw = await page.evaluate(() => {
     if (!window.__vitaltest) {
       return {
         lcpMs: null,
@@ -256,9 +307,26 @@ export async function collectInPageMetrics(page: Page): Promise<InPageMetrics> {
         tbtMs: null,
         longTaskCount: 0,
         longTaskTotalMs: null,
+        lcpElement: null,
+        lcpNavResponseStartMs: null,
+        lcpResourceTiming: null,
         warnings: ["in-page collector missing"],
       };
     }
     return window.__vitaltest.getMetrics();
   });
+  return {
+    lcpMs: raw.lcpMs,
+    fcpMs: raw.fcpMs,
+    tbtMs: raw.tbtMs,
+    longTaskCount: raw.longTaskCount,
+    longTaskTotalMs: raw.longTaskTotalMs,
+    lcpDiagnostics: computeLcpBreakdown({
+      lcpMs: raw.lcpMs,
+      element: raw.lcpElement,
+      navResponseStartMs: raw.lcpNavResponseStartMs,
+      resourceTiming: raw.lcpResourceTiming,
+    }),
+    warnings: raw.warnings,
+  };
 }

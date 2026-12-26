@@ -176,6 +176,7 @@ function addVerdictCount(counts: MetricVerdictCounts, verdict: MetricVerdict): v
       counts.improvement += 1;
       break;
     case "UNCONFIRMED (noise)":
+    case "UNCONFIRMED (within noise)":
       counts.unconfirmed += 1;
       break;
     case "UNCHANGED":
@@ -277,7 +278,13 @@ export function summarizeAa(entries: readonly AaEntry[]): AaConditionSummary[] {
       if (entry.result.metrics.some((m) => isVerdict(m.finalVerdict))) {
         anyVerdictCount += 1;
       }
-      if (entry.result.metrics.some((m) => m.finalVerdict === "UNCONFIRMED (noise)")) {
+      if (
+        entry.result.metrics.some(
+          (m) =>
+            m.finalVerdict === "UNCONFIRMED (noise)" ||
+            m.finalVerdict === "UNCONFIRMED (within noise)"
+        )
+      ) {
         anyUnconfirmedCount += 1;
       }
       const ratio = computeCpuSlowdownRatio(entry.result);
@@ -372,14 +379,23 @@ export function summarizeAb(entries: readonly AbEntry[]): AbConditionVariantSumm
       if (entry.result.overallVerdict === "REGRESSION") {
         overallRegressionCount += 1;
       }
-      if (entry.result.metrics.some((m) => m.finalVerdict === "UNCONFIRMED (noise)")) {
+      if (
+        entry.result.metrics.some(
+          (m) =>
+            m.finalVerdict === "UNCONFIRMED (noise)" ||
+            m.finalVerdict === "UNCONFIRMED (within noise)"
+        )
+      ) {
         anyUnconfirmedCount += 1;
       }
       if (intendedMetric) {
         const match = entry.result.metrics.find((m) => m.metric === intendedMetric);
         if (match?.finalVerdict === "REGRESSION") {
           intendedRegressionCount += 1;
-        } else if (match?.finalVerdict === "UNCONFIRMED (noise)") {
+        } else if (
+          match?.finalVerdict === "UNCONFIRMED (noise)" ||
+          match?.finalVerdict === "UNCONFIRMED (within noise)"
+        ) {
           intendedUnconfirmedCount += 1;
         }
       }

@@ -427,7 +427,7 @@ describe("confirm-on-flag and row builder", () => {
     expect(row.reason).toContain("+3 confirmation pairs");
   });
 
-  it("buildCompareMetricRow persists REGRESSION when combined passes stay above threshold", () => {
+  it("buildCompareMetricRow persists REGRESSION when combined passes stay above threshold and separated", () => {
     const row = buildCompareMetricRow({
       metric: "totalTransferredKb",
       baseValues: [1000, 1000, 1000],
@@ -444,6 +444,98 @@ describe("confirm-on-flag and row builder", () => {
     });
     expect(row.firstRoundVerdict).toBe("REGRESSION");
     expect(row.finalVerdict).toBe("REGRESSION");
+    expect(row.practicalFlag).toBe(true);
+    expect(row.separationFlag).toBe(true);
+    expect(row.nBase).toBe(6);
+    expect(row.nHead).toBe(6);
+    expect(row.pValue).toBeCloseTo(2 / 924, 5);
+  });
+
+  it("noise-aware rule cases: fixture tight, self-compare overlapping, one outlier, identical, constant different", () => {
+    // 1. Fixture-like (tight, non-overlapping 6 vs 6) -> REGRESSION
+    const fixtureRow = buildCompareMetricRow({
+      metric: "lcpMs",
+      baseValues: [2910, 2912, 2914],
+      headValues: [3320, 3328, 3334],
+      lossRegime: "loss-free",
+      baseInsufficient: false,
+      headInsufficient: false,
+      allCpuThrottleVerified: true,
+      combinedBaseValues: [2910, 2912, 2914, 2908, 2912, 2916],
+      combinedHeadValues: [3320, 3328, 3334, 3324, 3330, 3338],
+      combinedAllCpuThrottleVerified: true,
+    });
+    expect(fixtureRow.finalVerdict).toBe("REGRESSION");
+    expect(fixtureRow.practicalFlag).toBe(true);
+    expect(fixtureRow.separationFlag).toBe(true);
+
+    // 2. Self-compare-like overlapping shape (from live demoblaze.com run) -> UNCONFIRMED (within noise)
+    const selfCompareRow = buildCompareMetricRow({
+      metric: "lcpMs",
+      baseValues: [780, 836, 1436],
+      headValues: [628, 1112, 1380],
+      lossRegime: "loss-free",
+      baseInsufficient: false,
+      headInsufficient: false,
+      allCpuThrottleVerified: true,
+      combinedBaseValues: [780, 836, 1436, 800, 840, 1420],
+      combinedHeadValues: [628, 1112, 1380, 1100, 1120, 1360],
+      combinedAllCpuThrottleVerified: true,
+    });
+    expect(selfCompareRow.practicalFlag).toBe(true);
+    expect(selfCompareRow.separationFlag).toBe(false);
+    expect(selfCompareRow.finalVerdict).toBe("UNCONFIRMED (within noise)");
+
+    // 3. One-outlier case: combined base med=1002.5, head med=1122.5 (+120 ms, +11.97% > 10%)
+    // with heavy overlap (base has 1390, 1400; head has 980, 995) -> UNCONFIRMED (within noise)
+    const outlierRow = buildCompareMetricRow({
+      metric: "lcpMs",
+      baseValues: [990, 1000, 1400],
+      headValues: [980, 1120, 1130],
+      lossRegime: "loss-free",
+      baseInsufficient: false,
+      headInsufficient: false,
+      allCpuThrottleVerified: true,
+      combinedBaseValues: [990, 1000, 1400, 1000, 1005, 1390],
+      combinedHeadValues: [980, 1120, 1130, 995, 1125, 1140],
+      combinedAllCpuThrottleVerified: true,
+    });
+    expect(outlierRow.practicalFlag).toBe(true);
+    expect(outlierRow.separationFlag).toBe(false);
+    expect(outlierRow.finalVerdict).toBe("UNCONFIRMED (within noise)");
+
+    // 4. All-identical values on both sides -> UNCHANGED (no flag, p = 1)
+    const identicalRow = buildCompareMetricRow({
+      metric: "lcpMs",
+      baseValues: [1000, 1000, 1000],
+      headValues: [1000, 1000, 1000],
+      lossRegime: "loss-free",
+      baseInsufficient: false,
+      headInsufficient: false,
+      allCpuThrottleVerified: true,
+    });
+    expect(identicalRow.firstRoundVerdict).toBe("UNCHANGED");
+    expect(identicalRow.finalVerdict).toBe("UNCHANGED");
+    expect(identicalRow.practicalFlag).toBe(false);
+    expect(identicalRow.pValue).toBe(1);
+
+    // 5. Constant-but-different groups (bytes-like 6 vs 6) -> REGRESSION (p = 2/924 < 0.05)
+    const bytesRow = buildCompareMetricRow({
+      metric: "totalTransferredKb",
+      baseValues: [1033.5, 1033.5, 1033.5],
+      headValues: [1133.7, 1133.7, 1133.7],
+      lossRegime: "loss-free",
+      baseInsufficient: false,
+      headInsufficient: false,
+      allCpuThrottleVerified: true,
+      combinedBaseValues: [1033.5, 1033.5, 1033.5, 1033.5, 1033.5, 1033.5],
+      combinedHeadValues: [1133.7, 1133.7, 1133.7, 1133.7, 1133.7, 1133.7],
+      combinedAllCpuThrottleVerified: true,
+    });
+    expect(bytesRow.finalVerdict).toBe("REGRESSION");
+    expect(bytesRow.practicalFlag).toBe(true);
+    expect(bytesRow.separationFlag).toBe(true);
+    expect(bytesRow.pValue).toBeCloseTo(2 / 924, 5);
   });
 });
 
@@ -580,6 +672,7 @@ describe("CompareCliOptionsSchema, CompareResultSchema, and markdown", () => {
         clickDefault: CLICK_METRIC_RULE,
         confirmExtraPairs: 3,
         maxConfirmExtraPairs: 3,
+        separationAlpha: 0.05,
         lowLossMaxPct: 1,
         maxCpuThrottleRetriesPerSide: 5,
       },

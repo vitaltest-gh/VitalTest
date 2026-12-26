@@ -4,6 +4,7 @@ import { chromium, type Browser, type CDPSession, type Page } from "playwright";
 import { loadPreset } from "@vitaltest/presets";
 import { runCpuBenchmark } from "./benchmark.js";
 import { readCgroupLimits } from "./cgroup.js";
+import { countLcpIdentityChanges } from "./collect/lcpBreakdown.js";
 import {
   armClickMeasure,
   awaitClickMeasure,
@@ -24,11 +25,13 @@ import {
   COMPARE_CONFIRM_EXTRA_PAIRS,
   COMPARE_LOW_LOSS_MAX_PCT,
   COMPARE_MAX_CONFIRM_EXTRA_PAIRS,
+  COMPARE_SEPARATION_ALPHA,
   METRIC_RULES,
 } from "./compareConfig.js";
 import {
   buildAbbaSchedule,
   buildCompareMetricRow,
+  computeMedian,
   computeOverallVerdict,
   formatCompareMarkdown,
   getLossRegime,
@@ -581,6 +584,7 @@ export async function compareVitaltest(
             tbtMs: inPage.tbtMs,
             longTaskCount: inPage.longTaskCount,
             longTaskTotalMs: inPage.longTaskTotalMs,
+            lcpDiagnostics: inPage.lcpDiagnostics,
             clickToPaintMs,
             jsHeapPeakMb: nodeMetrics.jsHeapPeakMb,
             heapSamples: nodeMetrics.heapSamples,
@@ -671,6 +675,7 @@ export async function compareVitaltest(
             tbtMs: null,
             longTaskCount: 0,
             longTaskTotalMs: null,
+            lcpDiagnostics: null,
             clickToPaintMs,
             jsHeapPeakMb: null,
             heapSamples: 0,
@@ -913,6 +918,46 @@ export async function compareVitaltest(
       `Low-loss preset (packetLossPct=${preset.network.packetLossPct}%): loss adds variance; rely on confirm-on-flag.`
     );
   }
+  const summarizeLcpSide = (passes: ComparePassRecord[]) => {
+    const pick = (fn: (p: ComparePassRecord) => number | null | undefined) =>
+      computeMedian(
+        passes
+          .map(fn)
+          .filter((v): v is number => v !== null && v !== undefined && Number.isFinite(v))
+      );
+    const changes = countLcpIdentityChanges(passes.map((p) => p.lcpDiagnostics));
+    return {
+      ttfbMs: pick((p) => p.lcpDiagnostics?.subParts?.ttfbMs),
+      resourceLoadDelayMs: pick(
+        (p) => p.lcpDiagnostics?.subParts?.resourceLoadDelayMs
+      ),
+      resourceLoadDurationMs: pick(
+        (p) => p.lcpDiagnostics?.subParts?.resourceLoadDurationMs
+      ),
+      elementRenderDelayMs: pick(
+        (p) => p.lcpDiagnostics?.subParts?.elementRenderDelayMs
+      ),
+      distinctElements: changes.distinctCount,
+      changedPasses: changes.changedPasses,
+      identities: changes.identities,
+    };
+  };
+
+  const lcpDiagnosticsSummary = {
+    base: summarizeLcpSide(combinedBaseValid),
+    head: summarizeLcpSide(combinedHeadValid),
+  };
+
+  if (lcpDiagnosticsSummary.base.changedPasses > 0) {
+    warnings.push(
+      `LCP element identity changed across base passes (${lcpDiagnosticsSummary.base.distinctElements} distinct, ${lcpDiagnosticsSummary.base.changedPasses} differed): ${lcpDiagnosticsSummary.base.identities.join(" | ")}`
+    );
+  }
+  if (lcpDiagnosticsSummary.head.changedPasses > 0) {
+    warnings.push(
+      `LCP element identity changed across head passes (${lcpDiagnosticsSummary.head.distinctElements} distinct, ${lcpDiagnosticsSummary.head.changedPasses} differed): ${lcpDiagnosticsSummary.head.identities.join(" | ")}`
+    );
+  }
   if (sideState.base.retryCount > 0 || sideState.head.retryCount > 0) {
     warnings.push(
       `Replaced invalid passes due to CPU throttle verification/crash (base retries=${sideState.base.retryCount}, head retries=${sideState.head.retryCount}).`
@@ -965,6 +1010,7 @@ export async function compareVitaltest(
       clickDefault: CLICK_METRIC_RULE,
       confirmExtraPairs: COMPARE_CONFIRM_EXTRA_PAIRS,
       maxConfirmExtraPairs: COMPARE_MAX_CONFIRM_EXTRA_PAIRS,
+      separationAlpha: COMPARE_SEPARATION_ALPHA,
       lowLossMaxPct: COMPARE_LOW_LOSS_MAX_PCT,
       maxCpuThrottleRetriesPerSide: MAX_CPU_THROTTLE_RETRIES,
     },
@@ -994,6 +1040,7 @@ export async function compareVitaltest(
     },
     environment,
     metrics,
+    lcpDiagnostics: lcpDiagnosticsSummary,
     passes: passResults,
     warnings,
   };

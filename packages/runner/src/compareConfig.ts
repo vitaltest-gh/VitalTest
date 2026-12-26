@@ -36,6 +36,13 @@ export const COMPARE_CONFIRM_EXTRA_PAIRS = 3;
 /** Hard cap on extra confirm-on-flag pairs per comparison (initial value, unvalidated). */
 export const COMPARE_MAX_CONFIRM_EXTRA_PAIRS = 3;
 
+/**
+ * Two-sided Mann-Whitney U significance threshold required on combined passes
+ * after a confirm round to emit a final REGRESSION / IMPROVEMENT verdict.
+ * Initial value — unvalidated (replay also evaluates 0.01).
+ */
+export const COMPARE_SEPARATION_ALPHA = 0.05;
+
 /** Upper packetLossPct boundary for "low" loss regime (> 1% is "resilience"). */
 export const COMPARE_LOW_LOSS_MAX_PCT = 1;
 

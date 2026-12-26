@@ -11,6 +11,7 @@ import {
 } from "./aggregate.js";
 import { runCpuBenchmark } from "./benchmark.js";
 import { readCgroupLimits } from "./cgroup.js";
+import { countLcpIdentityChanges } from "./collect/lcpBreakdown.js";
 import {
   armClickMeasure,
   awaitClickMeasure,
@@ -547,6 +548,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           tbtMs: inPage.tbtMs,
           longTaskCount: inPage.longTaskCount,
           longTaskTotalMs: inPage.longTaskTotalMs,
+          lcpDiagnostics: inPage.lcpDiagnostics,
           clickToPaintMs,
           jsHeapPeakMb: nodeMetrics.jsHeapPeakMb,
           heapSamples: nodeMetrics.heapSamples,
@@ -624,6 +626,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           tbtMs: null,
           longTaskCount: 0,
           longTaskTotalMs: null,
+          lcpDiagnostics: null,
           clickToPaintMs,
           jsHeapPeakMb: null,
           heapSamples: 0,
@@ -733,6 +736,14 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
   } else if (cpuThrottleRetryCount > 0) {
     warnings.push(
       `Replaced ${cpuThrottleRetryCount} invalid pass(es) whose effective CPU slowdown failed verification.`
+    );
+  }
+  const lcpIdChanges = countLcpIdentityChanges(
+    validPasses.map((p) => p.lcpDiagnostics)
+  );
+  if (lcpIdChanges.changedPasses > 0) {
+    warnings.push(
+      `LCP element identity changed across passes (${lcpIdChanges.distinctCount} distinct elements, ${lcpIdChanges.changedPasses} pass(es) differed): ${lcpIdChanges.identities.join(" | ")}`
     );
   }
   if (!preset.provenance.verified) {

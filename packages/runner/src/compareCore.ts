@@ -1,6 +1,7 @@
 import {
   COMPARE_CONFIRM_EXTRA_PAIRS,
   COMPARE_LOW_LOSS_MAX_PCT,
+  COMPARE_SEPARATION_ALPHA,
   getMetricRuleConfig,
   type MetricTier,
   type RegimePolicy,
@@ -12,6 +13,7 @@ import type {
   MetricVerdict,
   OverallVerdict,
 } from "./compare.schema.js";
+import { mannWhitneyU } from "./separation.js";
 import { escapeCell, fmtNum } from "./summarizeResults.js";
 
 export type CompareSide = "base" | "head";
@@ -252,7 +254,8 @@ export function evaluateMetricVerdict(input: EvaluateMetricVerdictInput): {
  */
 export function resolveConfirmedVerdict(
   firstRound: MetricVerdict,
-  combinedRound: MetricVerdict
+  combinedRound: MetricVerdict,
+  separationFlag: boolean | null = null
 ): MetricVerdict {
   if (
     combinedRound === "INCONCLUSIVE" &&
@@ -262,13 +265,26 @@ export function resolveConfirmedVerdict(
     return "INCONCLUSIVE";
   }
   if (firstRound === "REGRESSION" || firstRound === "IMPROVEMENT") {
-    return combinedRound === firstRound ? firstRound : "UNCONFIRMED (noise)";
+    if (combinedRound !== firstRound) {
+      return "UNCONFIRMED (noise)";
+    }
+    if (separationFlag === false) {
+      return "UNCONFIRMED (within noise)";
+    }
+    return firstRound;
   }
   return firstRound;
 }
 
 export function isActionableVerdict(verdict: MetricVerdict): boolean {
   return verdict === "REGRESSION" || verdict === "IMPROVEMENT";
+}
+
+export function isUnconfirmedVerdict(verdict: MetricVerdict | OverallVerdict): boolean {
+  return (
+    verdict === "UNCONFIRMED (noise)" ||
+    verdict === "UNCONFIRMED (within noise)"
+  );
 }
 
 export function computeOverallVerdict(params: {
@@ -288,6 +304,9 @@ export function computeOverallVerdict(params: {
   }
   if (params.metrics.some((m) => m.finalVerdict === "REGRESSION")) {
     return "REGRESSION";
+  }
+  if (params.metrics.some((m) => m.finalVerdict === "UNCONFIRMED (within noise)")) {
+    return "UNCONFIRMED (within noise)";
   }
   if (params.metrics.some((m) => m.finalVerdict === "UNCONFIRMED (noise)")) {
     return "UNCONFIRMED (noise)";
@@ -320,6 +339,7 @@ export function buildCompareMetricRow(params: {
   relativeThreshold?: number;
   floor?: number;
   regimePolicy?: RegimePolicy;
+  separationAlpha?: number;
   combinedBaseValues?: readonly (number | null)[];
   combinedHeadValues?: readonly (number | null)[];
   combinedAllCpuThrottleVerified?: boolean;
@@ -331,6 +351,7 @@ export function buildCompareMetricRow(params: {
   const floor = params.floor ?? rule.absFloor;
   const relThreshold = params.relativeThreshold ?? rule.relThreshold;
   const regimePolicy = params.regimePolicy ?? rule.regimes[params.lossRegime];
+  const alpha = params.separationAlpha ?? COMPARE_SEPARATION_ALPHA;
 
   const firstBaseSpread = summarizeSpread(params.baseValues);
   const firstHeadSpread = summarizeSpread(params.headValues);
@@ -353,6 +374,8 @@ export function buildCompareMetricRow(params: {
     params.combinedBaseValues === undefined ||
     params.combinedHeadValues === undefined
   ) {
+    const sep = mannWhitneyU(params.baseValues, params.headValues);
+    const separationFlag = sep.pValue === null ? null : sep.pValue < alpha;
     return {
       metric: params.metric,
       unit: rule.unit,
@@ -365,6 +388,11 @@ export function buildCompareMetricRow(params: {
       headMedian: firstHeadSpread.median,
       deltaAbs: firstEval.deltaAbs,
       deltaPct: firstEval.deltaPct,
+      nBase: sep.nBase,
+      nHead: sep.nHead,
+      pValue: sep.pValue === null ? null : Number(sep.pValue.toFixed(6)),
+      practicalFlag: isActionableVerdict(firstEval.verdict),
+      separationFlag,
       baseSpread: firstBaseSpread,
       headSpread: firstHeadSpread,
       firstRoundVerdict: firstEval.verdict,
@@ -392,11 +420,19 @@ export function buildCompareMetricRow(params: {
       params.combinedAllTransferVerified ?? params.allTransferVerified,
   });
 
-  const finalVerdict = resolveConfirmedVerdict(firstEval.verdict, combEval.verdict);
+  const sep = mannWhitneyU(params.combinedBaseValues, params.combinedHeadValues);
+  const separationFlag = sep.pValue === null ? null : sep.pValue < alpha;
+  const finalVerdict = resolveConfirmedVerdict(
+    firstEval.verdict,
+    combEval.verdict,
+    separationFlag
+  );
   const reason =
     finalVerdict === "UNCONFIRMED (noise)"
       ? `First round was ${firstEval.verdict}, but did not persist after +${COMPARE_CONFIRM_EXTRA_PAIRS} confirmation pairs (combined: ${combEval.verdict}).`
-      : combEval.reason;
+      : finalVerdict === "UNCONFIRMED (within noise)"
+        ? `Practical rule held (${combEval.verdict}), but base vs head distributions were not separated (p=${sep.pValue?.toFixed(4) ?? "n/a"} >= alpha=${alpha}).`
+        : combEval.reason;
 
   return {
     metric: params.metric,
@@ -410,6 +446,11 @@ export function buildCompareMetricRow(params: {
     headMedian: combHeadSpread.median,
     deltaAbs: combEval.deltaAbs,
     deltaPct: combEval.deltaPct,
+    nBase: sep.nBase,
+    nHead: sep.nHead,
+    pValue: sep.pValue === null ? null : Number(sep.pValue.toFixed(6)),
+    practicalFlag: isActionableVerdict(combEval.verdict),
+    separationFlag,
     baseSpread: combBaseSpread,
     headSpread: combHeadSpread,
     firstRoundVerdict: firstEval.verdict,
@@ -446,7 +487,7 @@ export function formatCompareMarkdown(result: CompareResult): string {
     `- **Confirm-on-flag:** triggered=\`${result.confirmOnFlagTriggered}\`, extra pairs run=\`${result.confirmExtraPairsRun}\``
   );
   lines.push(
-    `- **Rules:** per-metric initial thresholds from EPYC 7763 sensitivity study (NOT yet validated); see Rule column.`
+    `- **Rules:** per-metric thresholds (unchanged) + Mann-Whitney U separation \`p < ${result.ruleParameters.separationAlpha}\` on combined passes after confirm round (unvalidated).`
   );
   if (result.inconclusiveReason) {
     lines.push("");
@@ -454,9 +495,9 @@ export function formatCompareMarkdown(result: CompareResult): string {
   }
   lines.push("");
   lines.push(
-    "| Metric | Rule | Base median | Head median | Δ abs | Δ % | First round | Final verdict | Base min/med/max | Head min/med/max |"
+    "| Metric | Rule | n (B/H) | Base median | Head median | Δ abs | Δ % | p-value | Pract / Sep | First round | Final verdict | Base min/med/max | Head min/med/max |"
   );
-  lines.push("|---|---|---:|---:|---:|---:|---|---|---|---|");
+  lines.push("|---|---|---:|---:|---:|---:|---:|---:|---|---|---|---|---|");
   for (const m of result.metrics) {
     const absStr =
       m.deltaAbs === null
@@ -466,12 +507,29 @@ export function formatCompareMarkdown(result: CompareResult): string {
       m.deltaPct === null
         ? "n/a"
         : `${m.deltaPct >= 0 ? "+" : ""}${m.deltaPct.toFixed(1)}%`;
+    const pStr = m.pValue === null ? "n/a" : m.pValue.toFixed(4);
+    const flagsStr = `${m.practicalFlag ? "Y" : "N"} / ${m.separationFlag === null ? "n/a" : m.separationFlag ? "Y" : "N"}`;
     const ruleLabel =
       m.tier === "informational"
         ? "informational"
         : `>${Math.round(m.relativeThreshold * 100)}% & >${m.floor} ${m.unit}${m.confirmRequired ? " (confirmReq)" : ""}`;
     lines.push(
-      `| \`${m.metric}\` | ${escapeCell(ruleLabel)} | ${fmtNum(m.baseMedian, ` ${m.unit}`)} | ${fmtNum(m.headMedian, ` ${m.unit}`)} | ${absStr} | ${pctStr} | ${escapeCell(m.firstRoundVerdict)} | **${escapeCell(m.finalVerdict)}** | ${fmtSpread(m.baseSpread, m.unit)} | ${fmtSpread(m.headSpread, m.unit)} |`
+      `| \`${m.metric}\` | ${escapeCell(ruleLabel)} | ${m.nBase}/${m.nHead} | ${fmtNum(m.baseMedian, ` ${m.unit}`)} | ${fmtNum(m.headMedian, ` ${m.unit}`)} | ${absStr} | ${pctStr} | ${pStr} | ${flagsStr} | ${escapeCell(m.firstRoundVerdict)} | **${escapeCell(m.finalVerdict)}** | ${fmtSpread(m.baseSpread, m.unit)} | ${fmtSpread(m.headSpread, m.unit)} |`
+    );
+  }
+  if (result.lcpDiagnostics) {
+    const b = result.lcpDiagnostics.base;
+    const h = result.lcpDiagnostics.head;
+    lines.push("");
+    lines.push("### LCP Diagnostics (informational)");
+    lines.push("");
+    lines.push("| Side | TTFB med | Resource load delay med | Resource load dur med | Render delay med | Distinct elements | Changed passes |");
+    lines.push("|---|---:|---:|---:|---:|---:|---:|");
+    lines.push(
+      `| base | ${fmtNum(b.ttfbMs, " ms")} | ${fmtNum(b.resourceLoadDelayMs, " ms")} | ${fmtNum(b.resourceLoadDurationMs, " ms")} | ${fmtNum(b.elementRenderDelayMs, " ms")} | ${b.distinctElements} | ${b.changedPasses} |`
+    );
+    lines.push(
+      `| head | ${fmtNum(h.ttfbMs, " ms")} | ${fmtNum(h.resourceLoadDelayMs, " ms")} | ${fmtNum(h.resourceLoadDurationMs, " ms")} | ${fmtNum(h.elementRenderDelayMs, " ms")} | ${h.distinctElements} | ${h.changedPasses} |`
     );
   }
   if (result.warnings.length > 0) {
