@@ -690,8 +690,12 @@ function buildVerdictTable(compare: CompareResultInput): string {
       m.finalVerdict === "NO_VERDICT";
     const deltaAbsStr = suppressDelta ? "n/a" : fmtDeltaAbs(m.deltaAbs, m.unit);
     const deltaPctStr = suppressDelta ? "n/a" : fmtDeltaPct(m.deltaPct);
-    const pStr =
-      m.pValue === undefined || m.pValue === null ? "n/a" : m.pValue.toFixed(4);
+    const showPValue =
+      compare.confirmOnFlagTriggered &&
+      !suppressDelta &&
+      m.pValue !== undefined &&
+      m.pValue !== null;
+    const pStr = showPValue ? m.pValue!.toFixed(4) : "—";
     lines.push(
       `| ${escapeCell(humanMetricName(m.metric))} | ${fmtNum(m.baseMedian, m.unit)} | ${fmtNum(m.headMedian, m.unit)} | ${deltaAbsStr} | ${deltaPctStr} | ${escapeCell(displayVerdict(m, compare.overallVerdict, compare.lossRegime))} | ${escapeCell(fmtFlagRule(m))} | ${pStr} | ${fmtRange(m.baseSpread, m.unit, false)} | ${fmtRange(m.headSpread, m.unit, false)} |`
     );

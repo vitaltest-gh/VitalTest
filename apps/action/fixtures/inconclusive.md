@@ -8,12 +8,12 @@ Insufficient valid passes: base=3/3, head=2/3 (max retries per side: 5).
 
 | Metric | Base median | Head median | Δ abs | Δ % | Verdict | Flags at | p-value | Base min–max | Head min–max |
 |---|---:|---:|---:|---:|---|---|---:|---|---|
-| LCP | 2936.0 ms | 2916.0 ms | n/a | n/a | Inconclusive | >10% and >50 ms | n/a | 2920.0–2956.0 ms | 2916.0–2940.0 ms |
-| FCP | 408.0 ms | 376.0 ms | n/a | n/a | Inconclusive | >10% and >50 ms | n/a | 376.0–432.0 ms | 368.0–424.0 ms |
-| TBT (lab) | 1182.0 ms | 1182.0 ms | n/a | n/a | Inconclusive | >10% and >50 ms | n/a | 1182.0–1436.0 ms | 1147.0–1325.0 ms |
-| Transferred bytes | 1033.5 KB | 1033.5 KB | n/a | n/a | Inconclusive | >5% and >5 KB | n/a | 1033.5–1033.5 KB | 1033.5–1033.5 KB |
-| Click to paint (add-to-cart) | 23.7 ms | 24.6 ms | n/a | n/a | Inconclusive | >20% and >10 ms | n/a | 23.5–25.8 ms | 14.4–26.3 ms |
-| Click to paint (search) | 326.3 ms | 327.9 ms | n/a | n/a | Inconclusive | >20% and >10 ms | n/a | 320.5–329.5 ms | 321.1–337.9 ms |
+| LCP | 2936.0 ms | 2916.0 ms | n/a | n/a | Inconclusive | >10% and >50 ms | — | 2920.0–2956.0 ms | 2916.0–2940.0 ms |
+| FCP | 408.0 ms | 376.0 ms | n/a | n/a | Inconclusive | >10% and >50 ms | — | 376.0–432.0 ms | 368.0–424.0 ms |
+| TBT (lab) | 1182.0 ms | 1182.0 ms | n/a | n/a | Inconclusive | >10% and >50 ms | — | 1182.0–1436.0 ms | 1147.0–1325.0 ms |
+| Transferred bytes | 1033.5 KB | 1033.5 KB | n/a | n/a | Inconclusive | >5% and >5 KB | — | 1033.5–1033.5 KB | 1033.5–1033.5 KB |
+| Click to paint (add-to-cart) | 23.7 ms | 24.6 ms | n/a | n/a | Inconclusive | >20% and >10 ms | — | 23.5–25.8 ms | 14.4–26.3 ms |
+| Click to paint (search) | 326.3 ms | 327.9 ms | n/a | n/a | Inconclusive | >20% and >10 ms | — | 320.5–329.5 ms | 321.1–337.9 ms |
 
 **Environment:** shaping=`netem` · CPU slowdown: requested `4x`, effective median base `4.19x`, head `4.26x` · invalid passes replaced: `5` (base 0, head 5) · CPU: `Intel(R) Xeon(R) Platinum 8573C` · preset: `c1-rate-latency`.
 

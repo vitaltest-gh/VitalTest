@@ -1,11 +1,13 @@
 {
   "name": "@vitaltest/action",
+  "license": "Apache-2.0",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "build": "esbuild src/run-action.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/run-action.js --banner:js=\"import { createRequire as __vtCreateRequire } from 'node:module'; const require = __vtCreateRequire(import.meta.url);\"",
     "action": "tsx src/cli.ts"
   },
   "dependencies": {
@@ -15,6 +17,7 @@
   },
   "devDependencies": {
     "@types/node": "24.19.4",
+    "esbuild": "0.28.2",
     "tsx": "4.23.15",
     "typescript": "7.0.2",
     "vitest": "5.1.2"

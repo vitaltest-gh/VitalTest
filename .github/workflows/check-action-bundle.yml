@@ -1,0 +1,41 @@
+name: Check Action Bundle & Image Pin
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check-bundle-and-pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (2026-07-20)
+        with:
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (2026-11-03)
+        with:
+          version: "12.27.0"
+
+      - name: Set up Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (2026-12-02)
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Rebuild Action bundle and verify it is up to date
+        run: |
+          set -euo pipefail
+          pnpm --filter @vitaltest/action build
+          git diff --exit-code apps/action/dist
+
+      - name: Verify image-digest.json pin (skipped cleanly before first release)
+        run: packages/runner/node_modules/.bin/tsx scripts/verify-image-pin.ts

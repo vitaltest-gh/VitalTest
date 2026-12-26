@@ -78,6 +78,10 @@ inputs:
     description: "Maximum wall-clock runtime in minutes before VitalTest kills the runner, cleans up, posts a neutral notice, and exits 0."
     required: false
     default: "20"
+  image-mode:
+    description: "Runner image mode: pinned | local (defaults to pinned when apps/action/image-digest.json exists, else local)."
+    required: false
+    default: ""
 
 outputs:
   verdict:
@@ -90,21 +94,10 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - name: Set up pnpm
-      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (2026-11-03)
-      with:
-        version: "12.27.0"
-
     - name: Set up Node 24
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (2026-12-02)
       with:
         node-version: "24"
-
-    - name: Install action dependencies
-      shell: bash
-      env:
-        VITALTEST_ACTION_PATH: ${{ github.action_path }}
-      run: pnpm --dir "$VITALTEST_ACTION_PATH/../.." install --frozen-lockfile --filter @vitaltest/action...
 
     - name: Run VitalTest comparison
       id: run
@@ -130,9 +123,10 @@ runs:
         INPUT_BASE_REF: ${{ inputs.base-ref }}
         INPUT_HEAD_REF: ${{ inputs.head-ref }}
         INPUT_MAX_MINUTES: ${{ inputs.max-minutes }}
+        INPUT_IMAGE_MODE: ${{ inputs.image-mode }}
         REPO_PRIVATE: ${{ github.event.repository.private }}
       run: |
-        "$VITALTEST_ACTION_PATH/../../apps/action/node_modules/.bin/tsx" "$VITALTEST_ACTION_PATH/src/run-action.ts"
+        node "$VITALTEST_ACTION_PATH/dist/run-action.js"
 
     - name: Upload VitalTest reports (compare.json, compare.md)
       if: always() && inputs.upload-reports == 'true' && steps.run.outputs.out-dir != ''

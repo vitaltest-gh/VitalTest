@@ -1,0 +1,109 @@
+name: Release Runner Image (GHCR, amd64 only)
+
+# Publishes ghcr.io/<owner-lowercase>/vitaltest-runner:<version> (linux/amd64 only).
+# Does NOT commit back to the repo: download the uploaded image-digest.json artifact,
+# place it at apps/action/image-digest.json, rebuild dist, and commit manually (see RELEASING.md).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semver version tag without leading 'v' (e.g. 0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  release-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (2026-07-20)
+
+      - name: Validate version and log in to GHCR
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid semver version: '$INPUT_VERSION' (expected e.g. 0.1.0)." >&2
+            exit 1
+          fi
+          OWNER_LOWER="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${OWNER_LOWER}/vitaltest-runner"
+          echo "IMAGE=${IMAGE}" >> "$GITHUB_ENV"
+          echo "VERSION=${INPUT_VERSION}" >> "$GITHUB_ENV"
+          echo "SOURCE_URL=https://github.com/${REPO_NAME}" >> "$GITHUB_ENV"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+
+      - name: Build and push linux/amd64 runner image
+        env:
+          BUILT_FROM_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          docker build \
+            --platform linux/amd64 \
+            -f docker/runner.Dockerfile \
+            --label "org.opencontainers.image.source=${SOURCE_URL}" \
+            --label "org.opencontainers.image.revision=${BUILT_FROM_SHA}" \
+            --label "org.opencontainers.image.version=${VERSION}" \
+            --label "org.opencontainers.image.licenses=Apache-2.0" \
+            -t "${IMAGE}:${VERSION}" \
+            .
+          BUILD_S="$(( $(date +%s) - T0 ))"
+          docker push "${IMAGE}:${VERSION}"
+
+          # Capture the immutable digest from the registry (not from local state).
+          DIGEST="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Failed to capture valid registry digest: '$DIGEST'" >&2
+            exit 1
+          fi
+
+          SIZE_BYTES="$(docker image inspect "${IMAGE}:${VERSION}" --format '{{.Size}}')"
+          SIZE_MB="$(awk -v b="$SIZE_BYTES" 'BEGIN { printf "%.1f MB", b / (1024 * 1024) }')"
+          CREATED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+
+          mkdir -p out/release
+          DIGEST="$DIGEST" CREATED_AT="$CREATED_AT" node -e '
+            const fs = require("node:fs");
+            const payload = {
+              image: process.env.IMAGE,
+              digest: process.env.DIGEST,
+              version: process.env.VERSION,
+              builtFromSha: process.env.BUILT_FROM_SHA,
+              createdAt: process.env.CREATED_AT,
+            };
+            fs.writeFileSync("out/release/image-digest.json", JSON.stringify(payload, null, 2) + "\n");
+          '
+
+          {
+            echo "### Runner image released (linux/amd64 only)"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Image | \`${IMAGE}:${VERSION}\` |"
+            echo "| Digest | \`${DIGEST}\` |"
+            echo "| Size (local) | ${SIZE_MB} |"
+            echo "| Build time | ${BUILD_S} s |"
+            echo "| Built from SHA | \`${BUILT_FROM_SHA}\` |"
+            echo "| Platform | \`linux/amd64\` only |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload image-digest.json artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (2026-10-07)
+        with:
+          name: image-digest
+          path: out/release/image-digest.json
+          if-no-files-found: error
+          retention-days: 30

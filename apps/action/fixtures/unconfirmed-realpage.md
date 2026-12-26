@@ -9,9 +9,9 @@ Advisory only — extra confirmation passes were run and the distributions still
 | Metric | Base median | Head median | Δ abs | Δ % | Verdict | Flags at | p-value | Base min–max | Head min–max |
 |---|---:|---:|---:|---:|---|---|---:|---|---|
 | LCP | 1472.0 ms | 1958.0 ms | +486.0 ms | +33.0% | Not distinguishable from noise | >10% and >50 ms | 0.3939 | 1336.0–2108.0 ms | 1324.0–2116.0 ms |
-| FCP | 1204.0 ms | 1190.0 ms | -14.0 ms | -1.2% | No significant change | >10% and >50 ms | n/a | 1148.0–1272.0 ms | 1116.0–1272.0 ms |
-| TBT (lab) | 37.0 ms | 30.0 ms | -7.0 ms | -18.9% | No significant change | >10% and >50 ms | n/a | 18.0–72.0 ms | 18.0–49.0 ms |
-| Transferred bytes | 2226.9 KB | 2220.6 KB | -6.3 KB | -0.3% | No significant change | >5% and >5 KB | n/a | 2226.7–2230.3 KB | 2214.1–2226.8 KB |
+| FCP | 1204.0 ms | 1190.0 ms | -14.0 ms | -1.2% | No significant change | >10% and >50 ms | — | 1148.0–1272.0 ms | 1116.0–1272.0 ms |
+| TBT (lab) | 37.0 ms | 30.0 ms | -7.0 ms | -18.9% | No significant change | >10% and >50 ms | — | 18.0–72.0 ms | 18.0–49.0 ms |
+| Transferred bytes | 2226.9 KB | 2220.6 KB | -6.3 KB | -0.3% | No significant change | >5% and >5 KB | — | 2226.7–2230.3 KB | 2214.1–2226.8 KB |
 
 **Environment:** shaping=`netem` · CPU slowdown: requested `4x`, effective median base `4.23x`, head `4.28x` · invalid passes replaced: `0` (base 0, head 0) · CPU: `AMD EPYC 7763 64-Core Processor` · preset: `c1-rate-latency`.
 

@@ -42,6 +42,15 @@ const STATIC_READY_TIMEOUT_MS = 30_000;
 const STATIC_READY_POLL_MS = 250;
 const DEFAULT_MAX_MINUTES = 20;
 
+export const ImageDigestSchema = z.strictObject({
+  image: z.string().min(1),
+  digest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+  version: z.string().min(1),
+  builtFromSha: z.string().min(7),
+  createdAt: z.string().min(1),
+});
+export type ImageDigestPin = z.infer<typeof ImageDigestSchema>;
+
 const HttpUrlSchema = z.string().refine(
   (value) => {
     try {
@@ -112,6 +121,7 @@ const RawEnvSchema = z.strictObject({
   presetFile: z.string().optional(),
   pairs: z.coerce.number().int().min(1).max(100),
   shaping: z.enum(["auto", "netem", "cdp", "none"]),
+  imageMode: z.enum(["pinned", "local"]).optional(),
   maxMinutes: z.coerce.number().finite().positive().max(240),
   headersRaw: z.string().optional(),
   headerOriginsRaw: z.string().optional(),
@@ -137,6 +147,7 @@ export interface ParsedActionInputs {
   presetFile?: string;
   pairs: number;
   shaping: "auto" | "netem" | "cdp" | "none";
+  imageMode?: "pinned" | "local";
   maxMinutes: number;
   headers: Record<string, string>;
   headerOrigins: string[];
@@ -212,6 +223,7 @@ export function parseActionInputs(
     presetFile: emptyToUndefined(env.INPUT_PRESET_FILE),
     pairs: emptyToUndefined(env.INPUT_PAIRS) ?? "3",
     shaping: emptyToUndefined(env.INPUT_SHAPING) ?? "auto",
+    imageMode: emptyToUndefined(env.INPUT_IMAGE_MODE) as "pinned" | "local" | undefined,
     maxMinutes: emptyToUndefined(env.INPUT_MAX_MINUTES) ?? String(DEFAULT_MAX_MINUTES),
     headersRaw: env.INPUT_HEADERS,
     headerOriginsRaw: emptyToUndefined(env.INPUT_HEADER_ORIGINS),
@@ -298,6 +310,7 @@ export function parseActionInputs(
       presetFile: parsed.presetFile,
       pairs: parsed.pairs,
       shaping: parsed.shaping,
+      imageMode: parsed.imageMode,
       maxMinutes: parsed.maxMinutes,
       headers,
       headerOrigins,
@@ -539,6 +552,10 @@ export async function runActionOrchestrator(
     deps.outDir ?? join(deps.cwd, "out", `vitaltest-${deps.runId ?? nowFn()}`)
   );
   mkdirSync(outDir, { recursive: true });
+  // Keep CAP_DAC_OVERRIDE dropped (--cap-drop ALL --cap-add NET_ADMIN): allow container UID 0
+  // to write artifacts into the host-created per-run output directory without adding CAP_DAC_OVERRIDE.
+  // Secret header env-files live in a separate 0700/0600 temp directory, never inside outDir.
+  chmodSync(outDir, 0o777);
   setOutput("out-dir", outDir);
 
   const runId = (deps.runId ?? randomBytes(4).toString("hex")).replace(/[^a-zA-Z0-9_-]/g, "");
@@ -703,22 +720,50 @@ export async function runActionOrchestrator(
       }
     }
 
-    // Build runner image from the action's own files (github.action_path/../..).
-    assertWithinBudget("build");
-    const tBuild = nowFn();
-    const buildRes = await spawnFn("docker", [
-      "build",
-      "-f",
-      join(deps.actionRoot, "docker", "runner.Dockerfile"),
-      "-t",
-      RUNNER_IMAGE,
-      deps.actionRoot,
-    ]);
-    phaseTimingsMs["build"] = nowFn() - tBuild;
-    if (buildRes.status !== 0) {
-      throw new Error(
-        `docker build failed (exit ${buildRes.status}): ${buildRes.stderr || buildRes.stdout}`
+    // Resolve runner image: pinned (pull immutable digest from image-digest.json) vs local build.
+    const digestPath = join(deps.actionRoot, "apps", "action", "image-digest.json");
+    const hasDigestFile = existsSync(digestPath);
+    const effectiveImageMode: "pinned" | "local" =
+      inputs.imageMode ?? (hasDigestFile ? "pinned" : "local");
+    let imageRef = RUNNER_IMAGE;
+
+    if (effectiveImageMode === "pinned") {
+      assertWithinBudget("pull");
+      if (!hasDigestFile) {
+        throw new Error(
+          `image-mode=pinned requested, but ${digestPath} does not exist yet.`
+        );
+      }
+      const pin = ImageDigestSchema.parse(
+        JSON.parse(readFileSync(digestPath, "utf8"))
       );
+      imageRef = `${pin.image}@${pin.digest}`;
+      const tPull = nowFn();
+      const pullRes = await spawnFn("docker", ["pull", imageRef]);
+      phaseTimingsMs["pull"] = nowFn() - tPull;
+      if (pullRes.status !== 0) {
+        throw new Error(
+          `docker pull ${imageRef} failed (exit ${pullRes.status}): ${pullRes.stderr || pullRes.stdout}`
+        );
+      }
+      log(`Using pinned runner image: ${imageRef} (version ${pin.version})`);
+    } else {
+      assertWithinBudget("build");
+      const tBuild = nowFn();
+      const buildRes = await spawnFn("docker", [
+        "build",
+        "-f",
+        join(deps.actionRoot, "docker", "runner.Dockerfile"),
+        "-t",
+        RUNNER_IMAGE,
+        deps.actionRoot,
+      ]);
+      phaseTimingsMs["build"] = nowFn() - tBuild;
+      if (buildRes.status !== 0) {
+        throw new Error(
+          `docker build failed (exit ${buildRes.status}): ${buildRes.stderr || buildRes.stdout}`
+        );
+      }
     }
 
     // Create isolated per-run Docker bridge network (NEVER --network host).
@@ -764,7 +809,7 @@ export async function runActionOrchestrator(
       "probe",
       "--entrypoint",
       "node",
-      RUNNER_IMAGE,
+      imageRef,
       "packages/runner/bin/static-server.mjs",
       "--dir",
       "/tmp",
@@ -813,7 +858,7 @@ export async function runActionOrchestrator(
           "node",
           "-v",
           `${dirAbs}:/site:ro`,
-          RUNNER_IMAGE,
+          imageRef,
           "packages/runner/bin/static-server.mjs",
           "--dir",
           "/site",
@@ -860,7 +905,12 @@ export async function runActionOrchestrator(
       "--ipc=host",
       "--network",
       networkName,
-      "--cap-add=NET_ADMIN",
+      "--cap-drop",
+      "ALL",
+      "--cap-add",
+      "NET_ADMIN",
+      "--security-opt",
+      "no-new-privileges",
       "--memory",
       `${limits.memoryMb}m`,
       "--cpus",
@@ -928,7 +978,7 @@ export async function runActionOrchestrator(
     }
 
     dockerArgs.push(
-      RUNNER_IMAGE,
+      imageRef,
       "compare",
       "--base",
       baseTarget,

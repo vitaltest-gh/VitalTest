@@ -148,7 +148,9 @@ describe("runActionOrchestrator (mock process runner)", () => {
     expect(allArgs).not.toContain(ghToken);
     expect(allArgs).not.toContain("--network host");
     expect(allArgs).toContain("--env-file");
-    expect(allArgs).toContain("--cap-add=NET_ADMIN");
+    expect(allArgs).toContain("--cap-drop ALL");
+    expect(allArgs).toContain("--cap-add NET_ADMIN");
+    expect(allArgs).toContain("--security-opt no-new-privileges");
 
     // Cleanup ran in finally: runner, probe, base, head removed + network removed.
     expect(calls.some((c) => c.cmd === "docker" && c.args[0] === "rm" && c.args.includes("vitaltest-runner-test1"))).toBe(true);
@@ -351,5 +353,59 @@ describe("runActionOrchestrator (mock process runner)", () => {
     expect(calls.some((c) => c.includes("docker rm -f vitaltest-runner-timeout1"))).toBe(true);
     expect(calls.some((c) => c.includes("docker rm -f vitaltest-probe-timeout1"))).toBe(true);
     expect(calls.some((c) => c.includes("docker network rm vitaltest-timeout1"))).toBe(true);
+  });
+
+  it("pulls immutable digest in image-mode=pinned and posts neutral comment if pull fails", async () => {
+    const actionRoot = makeTempDir("vt-act-pin-");
+    const cwd = makeTempDir("vt-act-pin-cwd-");
+    const outDir = join(cwd, "out");
+    mkdirSync(join(actionRoot, "apps/action"), { recursive: true });
+    writeFileSync(
+      join(actionRoot, "apps/action/image-digest.json"),
+      JSON.stringify({
+        image: "ghcr.io/example/vitaltest-runner",
+        digest: `sha256:${"b".repeat(64)}`,
+        version: "0.1.0",
+        builtFromSha: "1234567890abcdef1234567890abcdef12345678",
+        createdAt: "2026-12-27T00:00:00Z",
+      })
+    );
+
+    const calls: string[] = [];
+    const spawnFn: SpawnFn = async (cmd, args) => {
+      calls.push(`${cmd} ${args.join(" ")}`);
+      if (cmd === "docker" && args[0] === "pull") {
+        return { status: 1, stdout: "", stderr: "manifest unknown" };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    };
+
+    const res = await runActionOrchestrator({
+      env: {
+        INPUT_BASE_URL: "https://base.example/",
+        INPUT_HEAD_URL: "https://head.example/",
+        INPUT_PRESET: "tier2-jio-peak",
+        INPUT_IMAGE_MODE: "pinned",
+        VITALTEST_DRY_RUN: "true",
+      },
+      cwd,
+      actionRoot,
+      outDir,
+      spawnFn,
+      maskSecret: () => {},
+      writeSummary: () => {},
+      setOutput: () => {},
+      logger: () => {},
+      runId: "pin1",
+    });
+
+    expect(res.exitCode).toBe(0);
+    expect(res.verdict).toBe("ERROR");
+    expect(res.markdown).toContain("docker pull");
+    expect(
+      calls.some((c) =>
+        c.includes(`docker pull ghcr.io/example/vitaltest-runner@sha256:${"b".repeat(64)}`)
+      )
+    ).toBe(true);
   });
 });

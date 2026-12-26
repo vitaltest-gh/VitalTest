@@ -42,5 +42,6 @@ jobs:
           preset-file: fixtures/presets/flake/c1-rate-latency.json
           pairs: "3"
           shaping: auto
+          image-mode: local
           upload-reports: "true"
           upload-har: "false"

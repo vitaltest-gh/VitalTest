@@ -8,12 +8,12 @@ Advisory only — measured in the same job in alternating ABBA order.
 
 | Metric | Base median | Head median | Δ abs | Δ % | Verdict | Flags at | p-value | Base min–max | Head min–max |
 |---|---:|---:|---:|---:|---|---|---:|---|---|
-| LCP | 3308.0 ms | 2936.0 ms | -372.0 ms | -11.3% | Possible improvement | >10% and >50 ms (confirm) | n/a | 2924.0–8252.0 ms | 2924.0–3772.0 ms |
-| FCP | 418.0 ms | 374.0 ms | -44.0 ms | -10.5% | No significant change | >10% and >50 ms (confirm) | n/a | 372.0–880.0 ms | 372.0–436.0 ms |
-| TBT (lab) | 1163.5 ms | 1171.0 ms | +7.5 ms | +0.6% | No significant change | >10% and >50 ms | n/a | 1132.0–1192.0 ms | 1142.0–1191.0 ms |
-| Transferred bytes | 1033.5 KB | 1033.5 KB | +0.0 KB | +0.0% | No significant change | >5% and >5 KB | n/a | 1033.5–1033.5 KB | 1033.5–1033.5 KB |
-| Click to paint (add-to-cart) | 23.5 ms | 24.3 ms | +0.8 ms | +3.4% | No significant change | >20% and >10 ms | n/a | 22.5–25.2 ms | 22.7–25.5 ms |
-| Click to paint (search) | 321.2 ms | 322.4 ms | +1.3 ms | +0.4% | No significant change | >20% and >10 ms | n/a | 320.3–332.6 ms | 321.0–328.4 ms |
+| LCP | 3308.0 ms | 2936.0 ms | -372.0 ms | -11.3% | Possible improvement | >10% and >50 ms (confirm) | — | 2924.0–8252.0 ms | 2924.0–3772.0 ms |
+| FCP | 418.0 ms | 374.0 ms | -44.0 ms | -10.5% | No significant change | >10% and >50 ms (confirm) | — | 372.0–880.0 ms | 372.0–436.0 ms |
+| TBT (lab) | 1163.5 ms | 1171.0 ms | +7.5 ms | +0.6% | No significant change | >10% and >50 ms | — | 1132.0–1192.0 ms | 1142.0–1191.0 ms |
+| Transferred bytes | 1033.5 KB | 1033.5 KB | +0.0 KB | +0.0% | No significant change | >5% and >5 KB | — | 1033.5–1033.5 KB | 1033.5–1033.5 KB |
+| Click to paint (add-to-cart) | 23.5 ms | 24.3 ms | +0.8 ms | +3.4% | No significant change | >20% and >10 ms | — | 22.5–25.2 ms | 22.7–25.5 ms |
+| Click to paint (search) | 321.2 ms | 322.4 ms | +1.3 ms | +0.4% | No significant change | >20% and >10 ms | — | 320.3–332.6 ms | 321.0–328.4 ms |
 
 **Environment:** shaping=`netem` · CPU slowdown: requested `4x`, effective median base `4.22x`, head `4.21x` · invalid passes replaced: `0` (base 0, head 0) · CPU: `Intel(R) Xeon(R) Platinum 8573C` · preset: `c4-loss-1`.
 

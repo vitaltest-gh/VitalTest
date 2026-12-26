@@ -9,11 +9,11 @@ Advisory only — this report does not block merging.
 | Metric | Base median | Head median | Δ abs | Δ % | Verdict | Flags at | p-value | Base min–max | Head min–max |
 |---|---:|---:|---:|---:|---|---|---:|---|---|
 | LCP | 2912.0 ms | 3338.0 ms | +426.0 ms | +14.6% | Possible regression | >10% and >50 ms | 0.0022 | 2912.0–2916.0 ms | 3336.0–3348.0 ms |
-| FCP | 364.0 ms | 364.0 ms | +0.0 ms | +0.0% | No significant change | >10% and >50 ms | n/a | 356.0–368.0 ms | 360.0–376.0 ms |
-| TBT (lab) | 768.5 ms | 780.5 ms | +12.0 ms | +1.6% | No significant change | >10% and >50 ms | n/a | 753.0–931.0 ms | 760.0–787.0 ms |
+| FCP | 364.0 ms | 364.0 ms | +0.0 ms | +0.0% | No significant change | >10% and >50 ms | — | 356.0–368.0 ms | 360.0–376.0 ms |
+| TBT (lab) | 768.5 ms | 780.5 ms | +12.0 ms | +1.6% | No significant change | >10% and >50 ms | — | 753.0–931.0 ms | 760.0–787.0 ms |
 | Transferred bytes | 1033.5 KB | 1233.9 KB | +200.4 KB | +19.4% | Possible regression | >5% and >5 KB | 0.0022 | 1033.5–1033.5 KB | 1233.9–1233.9 KB |
-| Click to paint (add-to-cart) | 27.4 ms | 26.1 ms | -1.2 ms | -4.4% | No significant change | >20% and >10 ms | n/a | 25.7–28.0 ms | 22.9–27.7 ms |
-| Click to paint (search) | 322.8 ms | 323.5 ms | +0.7 ms | +0.2% | No significant change | >20% and >10 ms | n/a | 322.0–327.3 ms | 322.9–331.2 ms |
+| Click to paint (add-to-cart) | 27.4 ms | 26.1 ms | -1.2 ms | -4.4% | No significant change | >20% and >10 ms | — | 25.7–28.0 ms | 22.9–27.7 ms |
+| Click to paint (search) | 322.8 ms | 323.5 ms | +0.7 ms | +0.2% | No significant change | >20% and >10 ms | — | 322.0–327.3 ms | 322.9–331.2 ms |
 
 **Environment:** shaping=`netem` · CPU slowdown: requested `4x`, effective median base `4.14x`, head `4.21x` · invalid passes replaced: `1` (base 1, head 0) · CPU: `Intel(R) Xeon(R) 6973P-C` · preset: `c1-rate-latency`.
 

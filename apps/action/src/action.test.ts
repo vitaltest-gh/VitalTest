@@ -149,6 +149,10 @@ describe("renderComment honesty rules & golden files (6 fixtures)", () => {
     );
     expect(md).toContain("Intel(R) Xeon(R) Platinum 8573C");
     expect(md).toContain("2026-12-26 08:41:04 UTC");
+    // Item 7: no confirm round -> p-value column shows "—", never "n/a".
+    const tablePart = stripDetailsBlocks(md);
+    expect(tablePart).toContain("| — |");
+    expect(tablePart).not.toContain("| n/a |");
     expect(md).toBe(loadGoldenMd("unchanged.json"));
   });
 
@@ -193,6 +197,63 @@ describe("renderComment honesty rules & golden files (6 fixtures)", () => {
     expect(md).not.toContain("http://probe:8080");
     assertHeadlineNumbersInTable(md, "static-hero-regression.json");
     expect(md).toBe(loadGoldenMd("static-hero-regression.json"));
+  });
+
+  it("checks every README yaml code block's VitalTest with: keys exist in action.yml", () => {
+    const readme = readFileSync(
+      resolve(import.meta.dirname, "../../../README.md"),
+      "utf8"
+    );
+    const actionYml = readFileSync(
+      resolve(import.meta.dirname, "../action.yml"),
+      "utf8"
+    );
+    const inputsSection = actionYml.split(/^outputs:/m)[0]!.split(/^inputs:/m)[1]!;
+    const validKeys = new Set(
+      [...inputsSection.matchAll(/^  ([a-z0-9-]+):/gm)].map((m) => m[1]!)
+    );
+    expect(validKeys.size).toBeGreaterThan(10);
+
+    const yamlBlocks = [...readme.matchAll(/```yaml\r?\n([\s\S]*?)```/g)].map(
+      (m) => m[1]!
+    );
+    expect(yamlBlocks.length).toBeGreaterThan(0);
+
+    let checkedSteps = 0;
+    for (const block of yamlBlocks) {
+      const lines = block.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i]!;
+        if (/uses:\s*.*VitalTest\/apps\/action/.test(line) || /uses:\s*\.\/apps\/action/.test(line)) {
+          checkedSteps += 1;
+          const usesIndent = line.search(/\S/);
+          for (let j = i + 1; j < lines.length; j += 1) {
+            const sub = lines[j]!;
+            if (!sub.trim()) continue;
+            const subIndent = sub.search(/\S/);
+            if (subIndent <= usesIndent) break;
+            if (/^\s+with:\s*$/.test(sub)) {
+              const withIndent = subIndent;
+              for (let k = j + 1; k < lines.length; k += 1) {
+                const kv = lines[k]!;
+                if (!kv.trim()) continue;
+                const kvIndent = kv.search(/\S/);
+                if (kvIndent <= withIndent) break;
+                const keyMatch = kv.match(/^\s*([a-z0-9-]+):/);
+                if (keyMatch) {
+                  expect(
+                    validKeys.has(keyMatch[1]!),
+                    `Unknown README with: key "${keyMatch[1]}"`
+                  ).toBe(true);
+                }
+              }
+              break;
+            }
+          }
+        }
+      }
+    }
+    expect(checkedSteps).toBeGreaterThan(0);
   });
 
   it("IMPROVEMENT (real fixture aa c4 rep-20)", () => {
