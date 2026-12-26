@@ -12,6 +12,7 @@ export interface InPageMetrics {
   fcpMs: number | null;
   tbtMs: number | null;
   longTaskCount: number;
+  longTaskTotalMs: number | null;
   warnings: string[];
 }
 
@@ -171,6 +172,7 @@ const IN_PAGE_COLLECTOR_SCRIPT = String.raw`
     getMetrics: function () {
       var tbtMs = null;
       var longTaskCount = 0;
+      var longTaskTotalMs = null;
       var localWarnings = warnings.slice();
 
       if (fcpMs === null) {
@@ -180,6 +182,7 @@ const IN_PAGE_COLLECTOR_SCRIPT = String.raw`
       } else {
         var probeWindows = window.__vitaltestProbeWindows || [];
         var totalBlocking = 0;
+        var totalDuration = 0;
         for (var i = 0; i < longTasks.length; i += 1) {
           var task = longTasks[i];
           if (task.startTime < fcpMs) continue;
@@ -194,9 +197,11 @@ const IN_PAGE_COLLECTOR_SCRIPT = String.raw`
           }
           if (overlapsProbe) continue;
           longTaskCount += 1;
+          totalDuration += task.duration;
           totalBlocking += Math.max(0, task.duration - 50);
         }
         tbtMs = totalBlocking;
+        longTaskTotalMs = totalDuration;
       }
 
       return {
@@ -204,6 +209,7 @@ const IN_PAGE_COLLECTOR_SCRIPT = String.raw`
         fcpMs: fcpMs,
         tbtMs: tbtMs,
         longTaskCount: longTaskCount,
+        longTaskTotalMs: longTaskTotalMs,
         warnings: localWarnings,
       };
     },
@@ -249,6 +255,7 @@ export async function collectInPageMetrics(page: Page): Promise<InPageMetrics> {
         fcpMs: null,
         tbtMs: null,
         longTaskCount: 0,
+        longTaskTotalMs: null,
         warnings: ["in-page collector missing"],
       };
     }

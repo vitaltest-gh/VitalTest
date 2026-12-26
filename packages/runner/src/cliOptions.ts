@@ -26,10 +26,15 @@ export const CompareCliOptionsSchema = z
     preset: z.string().min(1).optional(),
     presetFile: z.string().min(1).optional(),
     pairs: z.coerce.number().int().min(1).max(100),
+    maxParallel: z.coerce.number().int().min(1).optional(),
     out: z.string().min(1),
     shaping: z.enum(["auto", "netem", "cdp", "none"]),
     allowHostShaping: z.boolean().optional(),
   })
   .refine((opts) => Boolean(opts.preset) !== Boolean(opts.presetFile), {
     message: "Provide exactly one of --preset <name> or --preset-file <path>.",
+  })
+  .refine((opts) => (opts.maxParallel ?? 1) <= 1, {
+    message:
+      "Politeness guard: --max-parallel > 1 is not allowed (only sequential 1 is permitted).",
   });

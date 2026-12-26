@@ -24,7 +24,7 @@ export type RegimePolicy =
 
 export interface MetricRuleConfig {
   tier: MetricTier;
-  unit: "ms" | "KB" | "MB";
+  unit: "ms" | "KB" | "MB" | "count";
   relThreshold: number;
   absFloor: number;
   regimes: Record<LossRegime, RegimePolicy>;
@@ -112,6 +112,29 @@ export const METRIC_RULES: Record<string, MetricRuleConfig> = {
       "loss-free": "verdict",
       low: "verdict",
       resilience: "noVerdict",
+    },
+  },
+  // Informational long-task context next to TBT (probe windows excluded; never emits a verdict).
+  longTaskCount: {
+    tier: "informational",
+    unit: "count",
+    relThreshold: 0,
+    absFloor: 0,
+    regimes: {
+      "loss-free": "informational",
+      low: "informational",
+      resilience: "informational",
+    },
+  },
+  longTaskTotalMs: {
+    tier: "informational",
+    unit: "ms",
+    relThreshold: 0,
+    absFloor: 0,
+    regimes: {
+      "loss-free": "informational",
+      low: "informational",
+      resilience: "informational",
     },
   },
   // Informational only; never emits a regression or improvement verdict.

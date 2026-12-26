@@ -299,16 +299,18 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
       clickToPaintMs: Record<string, number | null>,
       passWarnings: string[],
       onFirstGoto?: () => Promise<void>
-    ) => {
+    ): Promise<{ documentStatus: number | null }> => {
       let ranFirstGoto = false;
+      let documentStatus: number | null = null;
       for (const step of options.flow.steps) {
         if (step.type === "goto") {
-          await page.goto(step.url, {
+          const response = await page.goto(step.url, {
             waitUntil: "load",
             timeout: SETTLE_TIMEOUT_MS,
           });
           if (!ranFirstGoto) {
             ranFirstGoto = true;
+            documentStatus = response ? response.status() : null;
             if (onFirstGoto) {
               await onFirstGoto();
             }
@@ -338,6 +340,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           }
         }
       }
+      return { documentStatus };
     };
 
     const applyActiveShaping = async (cdp: CDPSession) => {
@@ -421,7 +424,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           HEAP_SAMPLE_INTERVAL_MS
         );
 
-        await executeFlowSteps(
+        const flowMeta = await executeFlowSteps(
           page,
           true,
           clickToPaintMs,
@@ -508,11 +511,14 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           fcpMs: inPage.fcpMs,
           tbtMs: inPage.tbtMs,
           longTaskCount: inPage.longTaskCount,
+          longTaskTotalMs: inPage.longTaskTotalMs,
           clickToPaintMs,
           jsHeapPeakMb: nodeMetrics.jsHeapPeakMb,
           heapSamples: nodeMetrics.heapSamples,
           totalTransferredKb: nodeMetrics.totalTransferredKb,
           harTransferredKb,
+          documentStatus: flowMeta.documentStatus,
+          requestCount: nodeMetrics.requestCount,
           harPath: recordedHarPath,
           cpuThrottle,
           oomSuspected: false,
@@ -572,11 +578,14 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           fcpMs: null,
           tbtMs: null,
           longTaskCount: 0,
+          longTaskTotalMs: null,
           clickToPaintMs,
           jsHeapPeakMb: null,
           heapSamples: 0,
           totalTransferredKb: null,
           harTransferredKb: null,
+          documentStatus: null,
+          requestCount: 0,
           harPath: recordedHarPath,
           cpuThrottle: failedCpuThrottle,
           oomSuspected,

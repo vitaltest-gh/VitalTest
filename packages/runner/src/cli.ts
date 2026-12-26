@@ -124,6 +124,7 @@ program
   .option("--preset <name>", "Preset name from @vitaltest/presets")
   .option("--preset-file <path>", "Path to a custom preset JSON file (mutually exclusive with --preset)")
   .option("--pairs <number>", "Initial number of ABBA pairs (one pass per side per pair)", "3")
+  .option("--max-parallel <number>", "Politeness guard: max concurrent passes (only 1 is permitted)", "1")
   .option("--out <dir>", "Output directory for compare.json, compare.md, and HAR files", "./out")
   .option("--shaping <mode>", "Shaping mode: auto | netem | cdp | none", "auto")
   .option("--allow-host-shaping", "Allow tc netem outside a container (dangerous: can cut off SSH/network)")
@@ -149,6 +150,7 @@ program
         presetName: opts.preset,
         presetFile: opts.presetFile,
         pairs: opts.pairs,
+        maxParallel: opts.maxParallel ?? 1,
         outDir: opts.out,
         shaping: opts.shaping,
         allowHostShaping: opts.allowHostShaping ?? false,

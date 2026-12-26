@@ -79,6 +79,7 @@ export interface CompareOptions {
   presetName?: string;
   presetFile?: string;
   pairs: number;
+  maxParallel?: number;
   outDir: string;
   shaping: "auto" | "cdp" | "none" | "netem";
   allowHostShaping?: boolean;
@@ -107,6 +108,10 @@ function getPassMetricValue(
       return pass.fcpMs;
     case "tbtMs":
       return pass.tbtMs;
+    case "longTaskCount":
+      return pass.longTaskCount;
+    case "longTaskTotalMs":
+      return pass.longTaskTotalMs;
     case "totalTransferredKb":
       return pass.totalTransferredKb;
     case "jsHeapPeakMb":
@@ -123,6 +128,11 @@ function getPassMetricValue(
 export async function compareVitaltest(
   options: CompareOptions
 ): Promise<CompareResult> {
+  if ((options.maxParallel ?? 1) > 1) {
+    throw new Error(
+      `Politeness guard: --max-parallel=${options.maxParallel} is not allowed (maximum is 1).`
+    );
+  }
   if (Boolean(options.presetName) === Boolean(options.presetFile)) {
     throw new Error(
       "Provide exactly one of presetName (--preset) or presetFile (--preset-file)."
@@ -323,16 +333,18 @@ export async function compareVitaltest(
       clickToPaintMs: Record<string, number | null>,
       passWarnings: string[],
       onFirstGoto?: () => Promise<void>
-    ) => {
+    ): Promise<{ documentStatus: number | null }> => {
       let ranFirstGoto = false;
+      let documentStatus: number | null = null;
       for (const step of flow.steps) {
         if (step.type === "goto") {
-          await page.goto(step.url, {
+          const response = await page.goto(step.url, {
             waitUntil: "load",
             timeout: SETTLE_TIMEOUT_MS,
           });
           if (!ranFirstGoto) {
             ranFirstGoto = true;
+            documentStatus = response ? response.status() : null;
             if (onFirstGoto) {
               await onFirstGoto();
             }
@@ -362,6 +374,7 @@ export async function compareVitaltest(
           }
         }
       }
+      return { documentStatus };
     };
 
     const applyActiveShaping = async (cdp: CDPSession) => {
@@ -442,7 +455,7 @@ export async function compareVitaltest(
             HEAP_SAMPLE_INTERVAL_MS
           );
 
-          await executeFlowSteps(
+          const flowMeta = await executeFlowSteps(
             state.flow,
             page,
             true,
@@ -528,11 +541,14 @@ export async function compareVitaltest(
             fcpMs: inPage.fcpMs,
             tbtMs: inPage.tbtMs,
             longTaskCount: inPage.longTaskCount,
+            longTaskTotalMs: inPage.longTaskTotalMs,
             clickToPaintMs,
             jsHeapPeakMb: nodeMetrics.jsHeapPeakMb,
             heapSamples: nodeMetrics.heapSamples,
             totalTransferredKb: nodeMetrics.totalTransferredKb,
             harTransferredKb,
+            documentStatus: flowMeta.documentStatus,
+            requestCount: nodeMetrics.requestCount,
             harPath: recordedHarPath,
             cpuThrottle,
             oomSuspected: false,
@@ -605,11 +621,14 @@ export async function compareVitaltest(
             fcpMs: null,
             tbtMs: null,
             longTaskCount: 0,
+            longTaskTotalMs: null,
             clickToPaintMs,
             jsHeapPeakMb: null,
             heapSamples: 0,
             totalTransferredKb: null,
             harTransferredKb: null,
+            documentStatus: null,
+            requestCount: 0,
             harPath: recordedHarPath,
             cpuThrottle: failedCpuThrottle,
             oomSuspected,
@@ -652,6 +671,8 @@ export async function compareVitaltest(
       "lcpMs",
       "fcpMs",
       "tbtMs",
+      "longTaskCount",
+      "longTaskTotalMs",
       "totalTransferredKb",
       "jsHeapPeakMb",
       ...[...clickLabels].sort().map((label) => `clickToPaintMs.${label}`),
@@ -748,6 +769,8 @@ export async function compareVitaltest(
     "lcpMs",
     "fcpMs",
     "tbtMs",
+    "longTaskCount",
+    "longTaskTotalMs",
     "totalTransferredKb",
     "jsHeapPeakMb",
     ...[...clickLabels].sort().map((label) => `clickToPaintMs.${label}`),

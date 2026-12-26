@@ -12,6 +12,7 @@ export interface NodeMetricsHandle {
     jsHeapPeakMb: number | null;
     totalTransferredKb: number;
     heapSamples: number;
+    requestCount: number;
   }>;
 }
 
@@ -29,10 +30,12 @@ export async function startNodeMetricsCollector(
   let maxHeapBytes: number | null = null;
   let heapSamples = 0;
   let totalEncodedBytes = 0;
+  let requestCount = 0;
   let polling = false;
   let stopped = false;
 
   const onLoadingFinished = (event: { encodedDataLength?: number }) => {
+    requestCount += 1;
     const bytes = event.encodedDataLength ?? 0;
     if (Number.isFinite(bytes) && bytes > 0) {
       totalEncodedBytes += bytes;
@@ -90,6 +93,7 @@ export async function startNodeMetricsCollector(
           maxHeapBytes === null ? null : maxHeapBytes / (1024 * 1024),
         totalTransferredKb: totalEncodedBytes / 1024,
         heapSamples,
+        requestCount,
       };
     },
   };

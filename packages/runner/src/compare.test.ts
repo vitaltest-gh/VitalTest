@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CompareCliOptionsSchema } from "./cliOptions.js";
+import { summarizeLongTasks } from "./collect/longTasks.js";
 import { CLICK_METRIC_RULE, METRIC_RULES } from "./compareConfig.js";
 import {
   buildAbbaSchedule,
@@ -15,10 +16,13 @@ import {
   computeMinimumDetectable,
   formatAaSummaryMarkdown,
   formatAbSummaryMarkdown,
+  formatRealPageAaSummaryMarkdown,
   summarizeAa,
   summarizeAb,
+  summarizeRealPageAa,
   type AaEntry,
   type AbEntry,
+  type RealPageAaEntry,
 } from "./compareSummary.js";
 
 describe("getLossRegime", () => {
@@ -287,7 +291,83 @@ describe("confirm-on-flag and row builder", () => {
       "UNCONFIRMED (noise)"
     );
     expect(resolveConfirmedVerdict("REGRESSION", "INCONCLUSIVE")).toBe("INCONCLUSIVE");
+    expect(resolveConfirmedVerdict("IMPROVEMENT", "INCONCLUSIVE")).toBe("INCONCLUSIVE");
+    expect(resolveConfirmedVerdict("UNCHANGED", "INCONCLUSIVE")).toBe("INCONCLUSIVE");
+    expect(resolveConfirmedVerdict("INFORMATIONAL", "INCONCLUSIVE")).toBe("INFORMATIONAL");
+    expect(resolveConfirmedVerdict("NO_VERDICT", "INCONCLUSIVE")).toBe("NO_VERDICT");
     expect(resolveConfirmedVerdict("UNCHANGED", "REGRESSION")).toBe("UNCHANGED");
+  });
+
+  it("trust fix: marks EVERY verdict metric INCONCLUSIVE on round-1 or confirm-round insufficiency", () => {
+    const round1Insufficient = ["lcpMs", "fcpMs", "tbtMs", "totalTransferredKb", "clickToPaintMs.add-to-cart"].map(
+      (metric) =>
+        buildCompareMetricRow({
+          metric,
+          baseValues: [100, 100, 100],
+          headValues: [100, 100],
+          lossRegime: "loss-free",
+          baseInsufficient: false,
+          headInsufficient: true,
+          allCpuThrottleVerified: true,
+        })
+    );
+    for (const row of round1Insufficient) {
+      expect(row.firstRoundVerdict).toBe("INCONCLUSIVE");
+      expect(row.finalVerdict).toBe("INCONCLUSIVE");
+    }
+
+    const confirmInsufficientUnchanged = buildCompareMetricRow({
+      metric: "lcpMs",
+      baseValues: [2000, 2000, 2000],
+      headValues: [2010, 2010, 2010],
+      lossRegime: "loss-free",
+      baseInsufficient: false,
+      headInsufficient: false,
+      allCpuThrottleVerified: true,
+      combinedBaseValues: [2000, 2000, 2000, 2000, 2000, 2000],
+      combinedHeadValues: [2010, 2010, 2010, 2010, 2010],
+      combinedAllCpuThrottleVerified: true,
+      combinedBaseInsufficient: false,
+      combinedHeadInsufficient: true,
+    });
+    expect(confirmInsufficientUnchanged.firstRoundVerdict).toBe("UNCHANGED");
+    expect(confirmInsufficientUnchanged.finalVerdict).toBe("INCONCLUSIVE");
+
+    const infoOnInsufficient = buildCompareMetricRow({
+      metric: "longTaskTotalMs",
+      baseValues: [400, 400, 400],
+      headValues: [420, 420],
+      lossRegime: "loss-free",
+      baseInsufficient: false,
+      headInsufficient: true,
+      allCpuThrottleVerified: true,
+    });
+    expect(infoOnInsufficient.finalVerdict).toBe("INFORMATIONAL");
+  });
+
+  it("summarizes long tasks (count, total full duration, and TBT) excluding pre-FCP and probe windows", () => {
+    expect(summarizeLongTasks([{ startTime: 500, duration: 120 }], null)).toEqual({
+      tbtMs: null,
+      longTaskCount: 0,
+      longTaskTotalMs: null,
+    });
+
+    const summary = summarizeLongTasks(
+      [
+        { startTime: 100, duration: 90 }, // before FCP (200) -> excluded
+        { startTime: 300, duration: 120 }, // valid: blocking 70
+        { startTime: 500, duration: 250 }, // overlaps probe [499, 760] -> excluded
+        { startTime: 900, duration: 80 }, // valid: blocking 30
+        { startTime: 1100, duration: 50 }, // valid: blocking 0, full duration 50
+      ],
+      200,
+      [{ start: 502, end: 745 }]
+    );
+    expect(summary).toEqual({
+      tbtMs: 100,
+      longTaskCount: 3,
+      longTaskTotalMs: 250,
+    });
   });
 
   it("buildCompareMetricRow keeps first-round and flips final verdict when extra pairs dilute delta", () => {
@@ -429,6 +509,30 @@ describe("CompareCliOptionsSchema, CompareResultSchema, and markdown", () => {
         shaping: "netem",
       }).success
     ).toBe(false);
+
+    expect(
+      CompareCliOptionsSchema.safeParse({
+        base: "a.json",
+        head: "b.json",
+        preset: "tier3-patchy-4g",
+        pairs: "3",
+        maxParallel: "2",
+        out: "./out",
+        shaping: "netem",
+      }).success
+    ).toBe(false);
+
+    expect(
+      CompareCliOptionsSchema.safeParse({
+        base: "a.json",
+        head: "b.json",
+        preset: "tier3-patchy-4g",
+        pairs: "3",
+        maxParallel: "1",
+        out: "./out",
+        shaping: "netem",
+      }).success
+    ).toBe(true);
   });
 
   it("validates CompareResultSchema and renders markdown report", () => {
@@ -759,5 +863,124 @@ describe("compareSummary (A/A and A/B aggregation)", () => {
     expect(md).toContain("`payload-100k`");
     expect(md).toContain("+210.0 ms");
     expect(md).toContain("+7.2%");
+  });
+
+  it("summarizes real-page A/A deltas, flagged metrics, bytes diff, and total requests", () => {
+    const entries: RealPageAaEntry[] = [
+      {
+        repeat: "rep-01",
+        result: {
+          overallVerdict: "UNCHANGED",
+          lossRegime: "loss-free",
+          confirmOnFlagTriggered: false,
+          metrics: [
+            {
+              metric: "lcpMs",
+              unit: "ms",
+              deltaAbs: -40,
+              deltaPct: -2,
+              firstRoundVerdict: "UNCHANGED",
+              finalVerdict: "UNCHANGED",
+            },
+            {
+              metric: "totalTransferredKb",
+              unit: "KB",
+              baseMedian: 500,
+              headMedian: 500,
+              deltaAbs: 0,
+              deltaPct: 0,
+              firstRoundVerdict: "UNCHANGED",
+              finalVerdict: "UNCHANGED",
+            },
+          ],
+          passes: [
+            {
+              side: "base",
+              valid: true,
+              documentStatus: 200,
+              requestCount: 12,
+              cpuThrottle: { preEffectiveSlowdown: 4, postEffectiveSlowdown: 4 },
+            },
+            {
+              side: "head",
+              valid: true,
+              documentStatus: 200,
+              requestCount: 12,
+              cpuThrottle: { preEffectiveSlowdown: 4, postEffectiveSlowdown: 4 },
+            },
+          ],
+        },
+      },
+      {
+        repeat: "rep-02",
+        result: {
+          overallVerdict: "UNCONFIRMED (noise)",
+          lossRegime: "loss-free",
+          confirmOnFlagTriggered: true,
+          metrics: [
+            {
+              metric: "lcpMs",
+              unit: "ms",
+              deltaAbs: 220,
+              deltaPct: 11,
+              firstRoundVerdict: "REGRESSION",
+              finalVerdict: "UNCONFIRMED (noise)",
+            },
+            {
+              metric: "totalTransferredKb",
+              unit: "KB",
+              baseMedian: 500,
+              headMedian: 512.5,
+              deltaAbs: 12.5,
+              deltaPct: 2.5,
+              firstRoundVerdict: "UNCHANGED",
+              finalVerdict: "UNCHANGED",
+            },
+          ],
+          passes: [
+            {
+              side: "base",
+              valid: true,
+              documentStatus: 200,
+              requestCount: 14,
+              cpuThrottle: { preEffectiveSlowdown: 4, postEffectiveSlowdown: 4 },
+            },
+            {
+              side: "head",
+              valid: true,
+              documentStatus: 200,
+              requestCount: 15,
+              cpuThrottle: { preEffectiveSlowdown: 4, postEffectiveSlowdown: 4 },
+            },
+          ],
+        },
+      },
+    ];
+
+    const summary = summarizeRealPageAa(entries);
+    expect(summary).toMatchObject({
+      totalComparisons: 2,
+      validComparisons: 2,
+      firstRoundAnyVerdictCount: 1,
+      firstRoundAnyVerdictRate: 0.5,
+      finalAnyVerdictCount: 0,
+      finalAnyVerdictRate: 0,
+      totalRequests: 53,
+      bytesDifferedRuns: 1,
+    });
+    expect(summary.firstRoundFlagMetricCounts).toEqual({ lcpMs: 1 });
+    expect(summary.perMetric.find((m) => m.metric === "lcpMs")).toMatchObject({
+      medianAbs: 90,
+      minAbs: -40,
+      maxAbs: 220,
+      medianPct: 4.5,
+      minPct: -2,
+      maxPct: 11,
+    });
+    const md = formatRealPageAaSummaryMarkdown(summary);
+    expect(md).toContain("53");
+    expect(md).toContain("1/2");
+    expect(md).toContain("`lcpMs` (1)");
+    expect(md).toContain("yes");
   });
 });

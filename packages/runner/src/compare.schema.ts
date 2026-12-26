@@ -14,7 +14,7 @@ export type RegimePolicy = z.infer<typeof RegimePolicySchema>;
 
 export const MetricRuleSchema = z.strictObject({
   tier: z.enum(["verdict", "cpu-gated", "informational"]),
-  unit: z.enum(["ms", "KB", "MB"]),
+  unit: z.enum(["ms", "KB", "MB", "count"]),
   relThreshold: z.number().nonnegative(),
   absFloor: z.number().nonnegative(),
   regimes: z.strictObject({
@@ -54,7 +54,7 @@ export const SideSpreadSchema = z.strictObject({
 
 export const CompareMetricResultSchema = z.strictObject({
   metric: z.string(),
-  unit: z.enum(["ms", "KB", "MB"]),
+  unit: z.enum(["ms", "KB", "MB", "count"]),
   tier: z.enum(["verdict", "cpu-gated", "informational"]),
   regimePolicy: RegimePolicySchema,
   confirmRequired: z.boolean(),

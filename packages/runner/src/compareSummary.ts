@@ -13,7 +13,9 @@ export interface CompareSummaryInput {
   confirmOnFlagTriggered: boolean;
   metrics: Array<{
     metric: string;
-    unit?: "ms" | "KB" | "MB";
+    unit?: "ms" | "KB" | "MB" | "count";
+    baseMedian?: number | null;
+    headMedian?: number | null;
     deltaAbs?: number | null;
     deltaPct?: number | null;
     firstRoundVerdict: MetricVerdict;
@@ -22,6 +24,9 @@ export interface CompareSummaryInput {
   passes?: Array<{
     side: "base" | "head";
     valid: boolean;
+    totalTransferredKb?: number | null;
+    documentStatus?: number | null;
+    requestCount?: number;
     cpuThrottle: {
       preEffectiveSlowdown: number | null;
       postEffectiveSlowdown: number | null;
@@ -616,6 +621,318 @@ export function loadAbEntries(rootDir: string): AbEntry[] {
         });
       }
     }
+  }
+  return entries;
+}
+
+export interface RealPageAaEntry {
+  repeat: string;
+  result: CompareSummaryInput | null;
+}
+
+export interface RealPageAaMetricDeltaStats {
+  metric: string;
+  unit: string;
+  n: number;
+  medianAbs: number | null;
+  minAbs: number | null;
+  maxAbs: number | null;
+  medianPct: number | null;
+  minPct: number | null;
+  maxPct: number | null;
+  firstRoundVerdictCount: number;
+  finalVerdictCount: number;
+}
+
+export interface RealPageAaRunRow {
+  repeat: string;
+  overallVerdict: string;
+  baseStatuses: string;
+  headStatuses: string;
+  baseMedianKb: number | null;
+  headMedianKb: number | null;
+  bytesDiffered: boolean | null;
+  requestCount: number;
+  firstRoundFlagMetrics: string[];
+  finalFlagMetrics: string[];
+}
+
+export interface RealPageAaSummary {
+  totalComparisons: number;
+  missingOrFailed: number;
+  inconclusive: number;
+  validComparisons: number;
+  firstRoundAnyVerdictCount: number;
+  firstRoundAnyVerdictRate: number | null;
+  finalAnyVerdictCount: number;
+  finalAnyVerdictRate: number | null;
+  firstRoundFlagMetricCounts: Record<string, number>;
+  finalFlagMetricCounts: Record<string, number>;
+  totalRequests: number;
+  bytesDifferedRuns: number;
+  perMetric: RealPageAaMetricDeltaStats[];
+  runs: RealPageAaRunRow[];
+}
+
+function summarizeStatuses(
+  passes: NonNullable<CompareSummaryInput["passes"]>,
+  side: "base" | "head"
+): string {
+  const statuses = [
+    ...new Set(
+      passes
+        .filter((p) => p.side === side && p.documentStatus !== undefined && p.documentStatus !== null)
+        .map((p) => String(p.documentStatus))
+    ),
+  ];
+  return statuses.length === 0 ? "n/a" : statuses.join(",");
+}
+
+export function summarizeRealPageAa(
+  entries: readonly RealPageAaEntry[]
+): RealPageAaSummary {
+  let missingOrFailed = 0;
+  let inconclusive = 0;
+  let validComparisons = 0;
+  let firstRoundAnyVerdictCount = 0;
+  let finalAnyVerdictCount = 0;
+  let totalRequests = 0;
+  let bytesDifferedRuns = 0;
+  const firstRoundFlagMetricCounts: Record<string, number> = {};
+  const finalFlagMetricCounts: Record<string, number> = {};
+  const metricBuckets = new Map<
+    string,
+    {
+      unit: string;
+      abs: number[];
+      pct: number[];
+      firstRoundVerdictCount: number;
+      finalVerdictCount: number;
+    }
+  >();
+  const runs: RealPageAaRunRow[] = [];
+
+  for (const entry of [...entries].sort((a, b) => a.repeat.localeCompare(b.repeat))) {
+    if (!entry.result) {
+      missingOrFailed += 1;
+      runs.push({
+        repeat: entry.repeat,
+        overallVerdict: "MISSING/FAILED",
+        baseStatuses: "n/a",
+        headStatuses: "n/a",
+        baseMedianKb: null,
+        headMedianKb: null,
+        bytesDiffered: null,
+        requestCount: 0,
+        firstRoundFlagMetrics: [],
+        finalFlagMetrics: [],
+      });
+      continue;
+    }
+
+    const passes = entry.result.passes ?? [];
+    const runRequests = passes.reduce((sum, p) => sum + (p.requestCount ?? 0), 0);
+    totalRequests += runRequests;
+
+    const transferMetric = entry.result.metrics.find(
+      (m) => m.metric === "totalTransferredKb"
+    );
+    const baseMedianKb = transferMetric?.baseMedian ?? null;
+    const headMedianKb = transferMetric?.headMedian ?? null;
+    const bytesDiffered =
+      baseMedianKb !== null && headMedianKb !== null
+        ? Math.abs(headMedianKb - baseMedianKb) > 0.01
+        : null;
+    if (bytesDiffered === true) {
+      bytesDifferedRuns += 1;
+    }
+
+    const firstRoundFlagMetrics = entry.result.metrics
+      .filter((m) => isVerdict(m.firstRoundVerdict))
+      .map((m) => m.metric);
+    const finalFlagMetrics = entry.result.metrics
+      .filter((m) => isVerdict(m.finalVerdict))
+      .map((m) => m.metric);
+
+    runs.push({
+      repeat: entry.repeat,
+      overallVerdict: entry.result.overallVerdict,
+      baseStatuses: summarizeStatuses(passes, "base"),
+      headStatuses: summarizeStatuses(passes, "head"),
+      baseMedianKb,
+      headMedianKb,
+      bytesDiffered,
+      requestCount: runRequests,
+      firstRoundFlagMetrics,
+      finalFlagMetrics,
+    });
+
+    if (entry.result.overallVerdict === "INCONCLUSIVE") {
+      inconclusive += 1;
+      continue;
+    }
+
+    validComparisons += 1;
+    if (firstRoundFlagMetrics.length > 0) {
+      firstRoundAnyVerdictCount += 1;
+      for (const m of firstRoundFlagMetrics) {
+        firstRoundFlagMetricCounts[m] = (firstRoundFlagMetricCounts[m] ?? 0) + 1;
+      }
+    }
+    if (finalFlagMetrics.length > 0) {
+      finalAnyVerdictCount += 1;
+      for (const m of finalFlagMetrics) {
+        finalFlagMetricCounts[m] = (finalFlagMetricCounts[m] ?? 0) + 1;
+      }
+    }
+
+    for (const m of entry.result.metrics) {
+      const unit =
+        m.unit ??
+        (m.metric === "totalTransferredKb"
+          ? "KB"
+          : m.metric === "jsHeapPeakMb"
+            ? "MB"
+            : m.metric === "longTaskCount"
+              ? "count"
+              : "ms");
+      const bucket = metricBuckets.get(m.metric) ?? {
+        unit,
+        abs: [],
+        pct: [],
+        firstRoundVerdictCount: 0,
+        finalVerdictCount: 0,
+      };
+      if (m.deltaAbs !== null && m.deltaAbs !== undefined && Number.isFinite(m.deltaAbs)) {
+        bucket.abs.push(m.deltaAbs);
+      }
+      if (m.deltaPct !== null && m.deltaPct !== undefined && Number.isFinite(m.deltaPct)) {
+        bucket.pct.push(m.deltaPct);
+      }
+      if (isVerdict(m.firstRoundVerdict)) {
+        bucket.firstRoundVerdictCount += 1;
+      }
+      if (isVerdict(m.finalVerdict)) {
+        bucket.finalVerdictCount += 1;
+      }
+      metricBuckets.set(m.metric, bucket);
+    }
+  }
+
+  const perMetric: RealPageAaMetricDeltaStats[] = [...metricBuckets.keys()]
+    .sort()
+    .map((metric) => {
+      const b = metricBuckets.get(metric)!;
+      return {
+        metric,
+        unit: b.unit,
+        n: Math.max(b.abs.length, b.pct.length),
+        medianAbs: computeMedian(b.abs),
+        minAbs: b.abs.length === 0 ? null : Math.min(...b.abs),
+        maxAbs: b.abs.length === 0 ? null : Math.max(...b.abs),
+        medianPct: computeMedian(b.pct),
+        minPct: b.pct.length === 0 ? null : Math.min(...b.pct),
+        maxPct: b.pct.length === 0 ? null : Math.max(...b.pct),
+        firstRoundVerdictCount: b.firstRoundVerdictCount,
+        finalVerdictCount: b.finalVerdictCount,
+      };
+    });
+
+  return {
+    totalComparisons: entries.length,
+    missingOrFailed,
+    inconclusive,
+    validComparisons,
+    firstRoundAnyVerdictCount,
+    firstRoundAnyVerdictRate: rate(firstRoundAnyVerdictCount, validComparisons),
+    finalAnyVerdictCount,
+    finalAnyVerdictRate: rate(finalAnyVerdictCount, validComparisons),
+    firstRoundFlagMetricCounts,
+    finalFlagMetricCounts,
+    totalRequests,
+    bytesDifferedRuns,
+    perMetric,
+    runs,
+  };
+}
+
+function fmtMetricCounts(counts: Record<string, number>): string {
+  const keys = Object.keys(counts).sort();
+  if (keys.length === 0) return "none";
+  return keys.map((k) => `\`${k}\` (${counts[k]})`).join(", ");
+}
+
+export function formatRealPageAaSummaryMarkdown(
+  summary: RealPageAaSummary
+): string {
+  const lines: string[] = [];
+  lines.push("## Real-Page A/A Summary (authorized sites only, `--max-parallel 1`)");
+  lines.push("");
+  lines.push(
+    `- **Valid / Total comparisons:** ${summary.validComparisons}/${summary.totalComparisons} (missing/failed: ${summary.missingOrFailed}, inconclusive: ${summary.inconclusive})`
+  );
+  lines.push(
+    `- **Total HTTP requests recorded across all passes:** ${summary.totalRequests}`
+  );
+  lines.push(
+    `- **Runs where base vs head median bytes differed (>0.01 KB):** ${summary.bytesDifferedRuns}/${summary.totalComparisons}`
+  );
+  lines.push(
+    `- **First-round any verdict:** ${fmtRate(summary.firstRoundAnyVerdictCount, summary.validComparisons, summary.firstRoundAnyVerdictRate)} — metrics: ${fmtMetricCounts(summary.firstRoundFlagMetricCounts)}`
+  );
+  lines.push(
+    `- **Final any verdict:** ${fmtRate(summary.finalAnyVerdictCount, summary.validComparisons, summary.finalAnyVerdictRate)} — metrics: ${fmtMetricCounts(summary.finalFlagMetricCounts)}`
+  );
+  lines.push("");
+  lines.push("### Delta distribution (`head - base`) across valid comparisons");
+  lines.push("");
+  lines.push(
+    "| Metric | n | Median Δ abs | Min / Max Δ abs | Median Δ % | Min / Max Δ % | 1st-round verdicts | Final verdicts |"
+  );
+  lines.push("|---|---:|---:|---:|---:|---:|---:|---:|");
+  for (const m of summary.perMetric) {
+    const absRange =
+      m.minAbs === null || m.maxAbs === null
+        ? "n/a"
+        : `${fmtDelta(m.minAbs, "")} / ${fmtDelta(m.maxAbs, ` ${m.unit}`)}`;
+    const pctRange =
+      m.minPct === null || m.maxPct === null
+        ? "n/a"
+        : `${fmtDelta(m.minPct, "%")} / ${fmtDelta(m.maxPct, "%")}`;
+    lines.push(
+      `| \`${escapeCell(m.metric)}\` | ${m.n} | ${fmtDelta(m.medianAbs, ` ${m.unit}`)} | ${absRange} | ${fmtDelta(m.medianPct, "%")} | ${pctRange} | ${m.firstRoundVerdictCount} | ${m.finalVerdictCount} |`
+    );
+  }
+  lines.push("");
+  lines.push("### Per-run details");
+  lines.push("");
+  lines.push(
+    "| Repeat | Overall verdict | Base HTTP status | Head HTTP status | Base med KB | Head med KB | Bytes differed? | Requests | Flagged (1st → final) |"
+  );
+  lines.push("|---|---|---|---|---:|---:|---|---:|---|");
+  for (const r of summary.runs) {
+    const bKb = r.baseMedianKb === null ? "n/a" : r.baseMedianKb.toFixed(1);
+    const hKb = r.headMedianKb === null ? "n/a" : r.headMedianKb.toFixed(1);
+    const diffStr =
+      r.bytesDiffered === null ? "n/a" : r.bytesDiffered ? "yes" : "no";
+    const flags = `${r.firstRoundFlagMetrics.join(",") || "none"} → ${r.finalFlagMetrics.join(",") || "none"}`;
+    lines.push(
+      `| \`${escapeCell(r.repeat)}\` | \`${escapeCell(r.overallVerdict)}\` | ${escapeCell(r.baseStatuses)} | ${escapeCell(r.headStatuses)} | ${bKb} | ${hKb} | ${diffStr} | ${r.requestCount} | ${escapeCell(flags)} |`
+    );
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+export function loadRealPageAaEntries(rootDir: string): RealPageAaEntry[] {
+  if (!existsSync(rootDir)) return [];
+  const entries: RealPageAaEntry[] = [];
+  for (const repEntry of readdirSync(rootDir, { withFileTypes: true })) {
+    if (!repEntry.isDirectory() || !repEntry.name.startsWith("rep-")) continue;
+    entries.push({
+      repeat: repEntry.name,
+      result: tryReadCompareJson(join(rootDir, repEntry.name, "compare.json")),
+    });
   }
   return entries;
 }

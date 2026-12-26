@@ -238,10 +238,14 @@ export function resolveConfirmedVerdict(
   firstRound: MetricVerdict,
   combinedRound: MetricVerdict
 ): MetricVerdict {
+  if (
+    combinedRound === "INCONCLUSIVE" &&
+    firstRound !== "INFORMATIONAL" &&
+    firstRound !== "NO_VERDICT"
+  ) {
+    return "INCONCLUSIVE";
+  }
   if (firstRound === "REGRESSION" || firstRound === "IMPROVEMENT") {
-    if (combinedRound === "INCONCLUSIVE") {
-      return "INCONCLUSIVE";
-    }
     return combinedRound === firstRound ? firstRound : "UNCONFIRMED (noise)";
   }
   return firstRound;
