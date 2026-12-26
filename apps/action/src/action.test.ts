@@ -8,15 +8,28 @@ import {
   type OctokitLike,
 } from "./comment.js";
 import {
+  formatCpuModel,
   MAX_COMMENT_CHARS,
+  redactUrlQuery,
   renderComment,
   REPORT_MARKER,
   type CompareResultInput,
 } from "./render.js";
+import { TRAI_ATTRIBUTION_TEXT } from "./traiAttribution.js";
 
 function loadFixture(name: string): CompareResultInput {
   const path = resolve(import.meta.dirname, "../fixtures", name);
   return JSON.parse(readFileSync(path, "utf8")) as CompareResultInput;
+}
+
+function loadGoldenMd(jsonName: string): string {
+  const mdName = jsonName.replace(/\.json$/, ".md");
+  const path = resolve(import.meta.dirname, "../fixtures", mdName);
+  return readFileSync(path, "utf8");
+}
+
+function stripDetailsBlocks(md: string): string {
+  return md.replace(/<details(?:\s+open)?>[\s\S]*?<\/details>/g, "");
 }
 
 function assertHonestyRules(md: string, fixtureName: string) {
@@ -27,6 +40,11 @@ function assertHonestyRules(md: string, fixtureName: string) {
   );
   expect(md, `${fixtureName}: no FAILED wording`).not.toMatch(/\bFAILED\b/);
   expect(md, `${fixtureName}: no alarm emojis/colors`).not.toMatch(/🔴|🚨|#ff0000/i);
+  expect(md, `${fixtureName}: no raw 'provenance.verified = false'`).not.toContain(
+    "provenance.verified = false"
+  );
+  expect(md, `${fixtureName}: never says change 'was noise'`).not.toMatch(/\bwas noise\b/i);
+  expect(md, `${fixtureName}: no empty 'source: '`).not.toContain("source: )");
   expect(md, `${fixtureName}: collapsed informational block`).toContain(
     "<summary>Informational metrics &amp; LCP diagnostics</summary>"
   );
@@ -34,61 +52,146 @@ function assertHonestyRules(md: string, fixtureName: string) {
     "<summary>How to read this</summary>"
   );
   expect(md, `${fixtureName}: advisory wording`).toContain("Advisory only");
-  expect(md, `${fixtureName}: non-emulation disclaimer`).toContain(
-    "thermal throttling"
-  );
-  expect(md, `${fixtureName}: OEM memory disclaimer`).toContain(
-    "OEM memory killers"
-  );
+  expect(md, `${fixtureName}: non-emulation disclaimer`).toContain("thermal throttling");
+  expect(md, `${fixtureName}: OEM memory disclaimer`).toContain("OEM memory killers");
   expect(md, `${fixtureName}: runner CPU multiplier disclaimer`).toContain(
     "multiplier on the runner CPU"
   );
+
+  // 1a: technical metric keys must ONLY appear inside collapsed <details> blocks.
+  const visible = stripDetailsBlocks(md);
+  expect(visible, `${fixtureName}: no technical metric keys outside <details>`).not.toMatch(
+    /\b(?:lcpMs|fcpMs|tbtMs|totalTransferredKb|jsHeapPeakMb|longTaskCount|longTaskTotalMs|clickToPaintMs\.)/
+  );
 }
 
-describe("renderComment honesty rules across 6 golden fixtures", () => {
+/**
+ * Item 4 consistency check: every metric number printed in the headline
+ * (e.g. `+200.4 KB`, `+19.4%`, `+426.0 ms`, `+14.6%`, `+33.0%`) must also appear
+ * verbatim in the rendered verdict table.
+ */
+function assertHeadlineNumbersInTable(md: string, fixtureName: string) {
+  const headlineLine =
+    md.split("\n").find((line) => line.startsWith("## VitalTest:")) ?? "";
+  const tableLines = md
+    .split("\n")
+    .filter((line) => line.startsWith("|") && !line.startsWith("|---"));
+  const tableText = tableLines.join("\n");
+
+  const tokens =
+    headlineLine.match(/[+-]\d+(?:\.\d+)?(?:\s*(?:ms|KB|MB|%))?/g) ?? [];
+  expect(tokens.length, `${fixtureName}: expected numeric tokens in headline`).toBeGreaterThan(
+    0
+  );
+  for (const token of tokens) {
+    expect(
+      tableText,
+      `${fixtureName}: headline token "${token}" missing from table`
+    ).toContain(token);
+  }
+}
+
+describe("TRAI attribution constant", () => {
+  it("matches pipelines/trai/ATTRIBUTION.md verbatim", () => {
+    const file = readFileSync(
+      resolve(import.meta.dirname, "../../../pipelines/trai/ATTRIBUTION.md"),
+      "utf8"
+    );
+    const match = file.match(/## Attribution Statement\r?\n([^\r\n]+)/);
+    expect(match?.[1]).toBeTruthy();
+    expect(TRAI_ATTRIBUTION_TEXT).toBe(match![1]!.trim());
+  });
+});
+
+describe("formatting & redaction helpers", () => {
+  it("normalizes ALL-CAPS CPU models without altering mixed-case or model codes", () => {
+    expect(formatCpuModel("INTEL(R) XEON(R) PLATINUM 8573C")).toBe(
+      "Intel(R) Xeon(R) Platinum 8573C"
+    );
+    expect(formatCpuModel("AMD EPYC 7763 64-Core Processor")).toBe(
+      "AMD EPYC 7763 64-Core Processor"
+    );
+    expect(formatCpuModel("Intel(R) Xeon(R) 6973P-C")).toBe(
+      "Intel(R) Xeon(R) 6973P-C"
+    );
+  });
+
+  it("redacts sensitive query parameters while preserving harmless ones", () => {
+    const url =
+      "https://example.com/app?weight=heavy&api_key=abc&access_token=t1&sig=s1&signature=s2&auth=a1&password=pw&client_secret=cs&page=2";
+    const redacted = redactUrlQuery(url);
+    expect(redacted).toContain("weight=heavy");
+    expect(redacted).toContain("page=2");
+    for (const secretVal of ["abc", "t1", "s1", "s2", "a1", "pw", "cs"]) {
+      expect(redacted).not.toContain(`=${secretVal}`);
+    }
+    expect(redacted).toContain("api_key=REDACTED");
+    expect(redacted).toContain("access_token=REDACTED");
+    expect(redacted).toContain("sig=REDACTED");
+    expect(redacted).toContain("signature=REDACTED");
+    expect(redacted).toContain("auth=REDACTED");
+    expect(redacted).toContain("password=REDACTED");
+    expect(redacted).toContain("client_secret=REDACTED");
+  });
+});
+
+describe("renderComment honesty rules & golden files (6 fixtures)", () => {
   it("UNCHANGED (real fixture aa c1 rep-01)", () => {
     const md = renderComment(loadFixture("unchanged.json"));
     assertHonestyRules(md, "unchanged.json");
     expect(md).toContain("## VitalTest: No significant change detected");
+    expect(md).toContain("No metric crossed its flag rule.");
+    expect(md).toContain("| Flags at |");
+    expect(md).toContain(">10% and >50 ms");
+    expect(md).toContain(">5% and >5 KB");
     expect(md).toContain(
-      "A change smaller than what this page's noise allows cannot be detected."
+      "The network numbers in this preset are assumptions or placeholders, not values measured from public data."
     );
-    expect(md).toContain("shaping=`netem`");
-    expect(md).toContain("provenance.verified = false");
+    expect(md).toContain("Intel(R) Xeon(R) Platinum 8573C");
+    expect(md).toContain("2026-12-26 08:41:04 UTC");
+    expect(md).toBe(loadGoldenMd("unchanged.json"));
   });
 
-  it("UNCONFIRMED (within noise) (real demoblaze rep-01 with Step 1.5e p=0.3939)", () => {
+  it("UNCONFIRMED (real demoblaze rep-01 with Step 1.5e p=0.3939)", () => {
     const md = renderComment(loadFixture("unconfirmed-realpage.json"));
     assertHonestyRules(md, "unconfirmed-realpage.json");
-    expect(md).toContain("within this page's noise");
+    expect(md).toContain(
+      "## VitalTest: A +33.0% LCP difference was seen, but could not be told apart from this page's run-to-run variation."
+    );
+    expect(md).toContain("Not distinguishable from noise");
     expect(md).toContain("0.3939");
     expect(md).toContain("Confirm round:** Yes");
+    assertHeadlineNumbersInTable(md, "unconfirmed-realpage.json");
+    expect(md).toBe(loadGoldenMd("unconfirmed-realpage.json"));
   });
 
   it("REGRESSION (real fixture ab c1 payload rep-01)", () => {
     const md = renderComment(loadFixture("regression-payload.json"));
     assertHonestyRules(md, "regression-payload.json");
-    expect(md).toContain("## VitalTest: Possible regression:");
-    expect(md).toContain("`lcpMs`");
-    expect(md).toContain("`totalTransferredKb`");
+    expect(md).toContain(
+      "## VitalTest: Possible regression: Transferred bytes +200.4 KB (+19.4%), LCP +426.0 ms (+14.6%)"
+    );
     expect(md).toContain("REGRESSION");
+    assertHeadlineNumbersInTable(md, "regression-payload.json");
+    expect(md).toBe(loadGoldenMd("regression-payload.json"));
   });
 
   it("IMPROVEMENT (real fixture aa c4 rep-20)", () => {
     const md = renderComment(loadFixture("improvement.json"));
     assertHonestyRules(md, "improvement.json");
-    expect(md).toContain("## VitalTest: Improvement detected:");
-    expect(md).toContain("`lcpMs`");
+    expect(md).toContain("## VitalTest: Improvement detected: LCP -372.0 ms (-11.3%)");
+    assertHeadlineNumbersInTable(md, "improvement.json");
+    expect(md).toBe(loadGoldenMd("improvement.json"));
   });
 
   it("INCONCLUSIVE (constructed from unchanged.json copy)", () => {
     const md = renderComment(loadFixture("inconclusive.json"));
     assertHonestyRules(md, "inconclusive.json");
     expect(md).toContain("## VitalTest: Inconclusive: only 5 of 6 passes were valid");
-    // Verdict table must NEVER display UNCHANGED in an inconclusive comparison.
-    const tablePart = md.split("<details>")[0]!;
-    expect(tablePart).not.toContain("UNCHANGED");
-    expect(tablePart).toContain("INCONCLUSIVE");
+    const visible = stripDetailsBlocks(md);
+    expect(visible).not.toContain("UNCHANGED");
+    expect(visible).toContain("INCONCLUSIVE");
+    expect(md).toBe(loadGoldenMd("inconclusive.json"));
   });
 
   it("RESILIENCE_ONLY (constructed from unchanged.json copy)", () => {
@@ -97,8 +200,91 @@ describe("renderComment honesty rules across 6 golden fixtures", () => {
     expect(md).toContain("## VitalTest: Resilience profile (no verdicts)");
     expect(md).toContain("Base min / med / max");
     expect(md).toContain("No verdict (resilience)");
-    const tablePart = md.split("<details>")[0]!;
-    expect(tablePart).not.toMatch(/\bREGRESSION\b|\bIMPROVEMENT\b|\bUNCHANGED\b/);
+    const visible = stripDetailsBlocks(md);
+    expect(visible).not.toMatch(/\bREGRESSION\b|\bIMPROVEMENT\b|\bUNCHANGED\b/);
+    expect(md).toBe(loadGoldenMd("resilience.json"));
+  });
+
+  it("truncates REGRESSION/IMPROVEMENT headline to 3 metrics + 'and N more'", () => {
+    const fx = loadFixture("unchanged.json");
+    fx.overallVerdict = "REGRESSION";
+    for (const m of fx.metrics.filter((x) => x.tier !== "informational").slice(0, 5)) {
+      m.finalVerdict = "REGRESSION";
+      m.deltaAbs = 100;
+      m.deltaPct = 25;
+    }
+    const md = renderComment(fx);
+    expect(md).toContain("and 2 more");
+    assertHeadlineNumbersInTable(md, "truncated-headline");
+  });
+
+  it("appends verbatim TRAI attribution when preset source starts with TRAI", () => {
+    const fx = loadFixture("unchanged.json");
+    fx.environment.preset.source = "TRAI MySpeed Feb-Mar 2025";
+    fx.environment.preset.verified = true;
+    const md = renderComment(fx);
+    expect(md).toContain(`Attribution: ${TRAI_ATTRIBUTION_TEXT}`);
+    expect(md).toContain("source: TRAI MySpeed Feb-Mar 2025");
+  });
+
+  it("renders run context line with redacted query params and omits missing fields", () => {
+    const fx = loadFixture("unchanged.json");
+    fx.context = {
+      baseUrl: "https://base.example.com/?token=SUPERSECRET&weight=heavy",
+      headUrl: "https://head.example.com/?api_key=MYKEY123",
+      baseRef: "aaa1111",
+      headRef: "bbb2222",
+      flowName: "checkout",
+      runUrl: "https://github.com/org/repo/actions/runs/999?sig=SIGVAL",
+    };
+    const md = renderComment(fx);
+    expect(md).toContain("**Run:**");
+    expect(md).toContain("aaa1111");
+    expect(md).toContain("bbb2222");
+    expect(md).toContain("flow `checkout`");
+    expect(md).toContain("token=REDACTED");
+    expect(md).toContain("api_key=REDACTED");
+    expect(md).toContain("sig=REDACTED");
+    expect(md).not.toContain("SUPERSECRET");
+    expect(md).not.toContain("MYKEY123");
+    expect(md).not.toContain("SIGVAL");
+  });
+
+  it("opens 'What changed in requests' when bytes verdict is REGRESSION/IMPROVEMENT and collapses otherwise", () => {
+    const sampleDiff = {
+      keyRule: "method + origin + path (query string dropped)",
+      thresholdKb: 1,
+      maxRows: 10,
+      baseValidPasses: 3,
+      headValidPasses: 3,
+      rows: [
+        {
+          key: "GET http://127.0.0.1:4194/assets/hero.bmp",
+          method: "GET",
+          url: "http://127.0.0.1:4194/assets/hero.bmp",
+          resourceType: "image",
+          label: "larger" as const,
+          baseMedianBytes: 1_051_432,
+          headMedianBytes: 1_256_632,
+          deltaBytes: 205_200,
+          baseMedianKb: 1026.79,
+          headMedianKb: 1227.18,
+          deltaKb: 200.39,
+        },
+      ],
+    };
+
+    const reg = loadFixture("regression-payload.json");
+    reg.resourceDiff = sampleDiff;
+    const regMd = renderComment(reg);
+    expect(regMd).toContain("<details open>\n<summary>What changed in requests (1)</summary>");
+    expect(regMd).toContain("hero.bmp");
+    expect(regMd).toContain("+200.4 KB");
+
+    const unch = loadFixture("unchanged.json");
+    unch.resourceDiff = sampleDiff;
+    const unchMd = renderComment(unch);
+    expect(unchMd).toContain("<details>\n<summary>What changed in requests (1)</summary>");
   });
 
   it("flags non-netem shaping clearly", () => {
@@ -120,7 +306,10 @@ describe("renderComment honesty rules across 6 golden fixtures", () => {
         elementRenderDelayMs: 20,
         distinctElements: 500,
         changedPasses: 1,
-        identities: Array.from({ length: 1000 }, (_, i) => `IMG#item-${i}-${"x".repeat(80)}`),
+        identities: Array.from(
+          { length: 1000 },
+          (_, i) => `IMG#item-${i}-${"x".repeat(80)}`
+        ),
       },
       head: {
         ttfbMs: 100,
@@ -134,16 +323,21 @@ describe("renderComment honesty rules across 6 golden fixtures", () => {
     };
     const md = renderComment(fx);
     expect(md.length).toBeLessThanOrEqual(MAX_COMMENT_CHARS);
-    expect(md).toContain("truncated to keep this comment under GitHub's 65,536-character limit");
+    expect(md).toContain(
+      "truncated to keep this comment under GitHub's 65,536-character limit"
+    );
   });
 });
 
-function createMockOctokit(initialPages: IssueCommentSummary[][], options?: {
-  viewerLogin?: string;
-  getAuthStatus?: number;
-  writeErrorStatus?: number;
-  writeErrorMessage?: string;
-}) {
+function createMockOctokit(
+  initialPages: IssueCommentSummary[][],
+  options?: {
+    viewerLogin?: string;
+    getAuthStatus?: number;
+    writeErrorStatus?: number;
+    writeErrorMessage?: string;
+  }
+) {
   const store: IssueCommentSummary[] = initialPages.flat().map((c) => ({ ...c }));
   let nextId = Math.max(100, ...store.map((c) => c.id)) + 1;
   const calls: string[] = [];
@@ -154,10 +348,9 @@ function createMockOctokit(initialPages: IssueCommentSummary[][], options?: {
         getAuthenticated: async () => {
           calls.push("users.getAuthenticated");
           if (options?.getAuthStatus) {
-            const err = Object.assign(new Error("auth forbidden"), {
+            throw Object.assign(new Error("auth forbidden"), {
               status: options.getAuthStatus,
             });
-            throw err;
           }
           return { data: { login: options?.viewerLogin ?? "vitaltest-bot" } };
         },
@@ -176,7 +369,11 @@ function createMockOctokit(initialPages: IssueCommentSummary[][], options?: {
               { status: options.writeErrorStatus }
             );
           }
-          const created = { id: nextId++, body, user: { login: options?.viewerLogin ?? "vitaltest-bot" } };
+          const created = {
+            id: nextId++,
+            body,
+            user: { login: options?.viewerLogin ?? "vitaltest-bot" },
+          };
           store.push(created);
           if (!initialPages[0]) initialPages[0] = [];
           initialPages[0]!.push(created);
