@@ -68,3 +68,7 @@ Whenever `docker/`, `packages/runner/`, `packages/presets/`, or `pnpm-lock.yaml`
 `image is stale: rebuild and re-pin`
 
 Run Steps 1–4 above to publish a new image version and re-pin `apps/action/image-digest.json`.
+
+## Release `0.2.0` notes
+
+`0.2.0` changes `packages/presets/` (schema v2 with per-field provenance, new `india-4g-*` presets, and removal of `tier2-jio-peak`, `tier3-patchy-4g`, and `budget-android-floor`). Because `packages/presets/` is baked into the runner container image, `scripts/verify-image-pin.ts` will report the `v0.1.0` pin as **stale** until you rebuild, publish `0.2.0` via **Release Runner Image**, commit the updated `apps/action/image-digest.json` (plus rebuilt `apps/action/dist/run-action.js`), and tag `v0.2.0`. See [`CHANGELOG.md`](./CHANGELOG.md).

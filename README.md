@@ -22,10 +22,62 @@ jobs:
         with:
           base-url: https://prod.example.com/
           head-url: https://preview.example.com/
-          preset: tier2-jio-peak
+          flow: demo/flows/search-add.json
+          preset: india-4g-p20
 ```
 
+`preset` is optional and defaults to `india-4g-p20` when neither `preset` nor `preset-file` is provided. `flow` is also optional (when omitted, VitalTest runs a one-step page load) and resolves relative to the caller repository (`GITHUB_WORKSPACE`).
+
 For static sites, check out base and head into separate folders and pass `base-dir` / `head-dir` instead of URLs (see [`.github/workflows/demo-pr.yml`](./.github/workflows/demo-pr.yml)).
+
+## Presets
+
+Built-in presets use schema v2 with **per-field provenance** (`basis: "data" | "assumption"`). Bandwidth figures in `india-4g-p10`, `india-4g-p20`, and `india-4g-p50` are rounded integers from [`pipelines/trai/output/summary.json`](./pipelines/trai/output/summary.json) (TRAI MySpeed, Feb–Mar 2025, 8 non-metro circles × 3 operators, cleaned pooled percentiles, GODL). RTT, jitter, packet loss, and device limits are **assumptions** because legacy TRAI MySpeed CSV exports do not publish them.
+
+| Preset | Download / Upload | RTT | Jitter / Loss | CPU / Limits | Data vs assumption | Regime |
+|---|---|---:|---|---|---|
+| `india-4g-p20` (**default**) | `4087 / 802 kbps` | `150 ms` | `0 ms / 0%` | `4x` / `2048 MB`, `2` CPUs | DL/UL: **data** (TRAI P20); RTT, jitter, loss, device: **assumption** | Verdict-capable |
+| `india-4g-p10` | `1850 / 323 kbps` | `150 ms` | `0 ms / 0%` | `4x` / `2048 MB`, `2` CPUs | DL/UL: **data** (TRAI P10); RTT, jitter, loss, device: **assumption** | Verdict-capable |
+| `india-4g-p50` | `12790 / 3671 kbps` | `150 ms` | `0 ms / 0%` | `4x` / `2048 MB`, `2` CPUs | DL/UL: **data** (TRAI P50); RTT, jitter, loss, device: **assumption** | Verdict-capable |
+| `india-4g-p20-lossy` | `4087 / 802 kbps` | `150 ms` | `30 ms / 3%` | `4x` / `2048 MB`, `2` CPUs | All fields: **assumption** (bandwidth borrowed from P20; loss/jitter assumed) | Resilience-only (no verdicts) |
+
+> **Breaking change in `0.2.0`:** legacy placeholder presets `tier2-jio-peak`, `tier3-patchy-4g`, and `budget-android-floor` were removed. See [`CHANGELOG.md`](./CHANGELOG.md).
+
+### Custom presets (`preset-file`)
+
+Pass `preset-file: path/to/custom-preset.json` (mutually exclusive with `preset`) to test your own network profile. Files must use `schemaVersion: 2` with per-field provenance (legacy `schemaVersion: 1` files are still accepted through an adapter that marks every field as `"assumption"` and emits a warning):
+
+```json
+{
+  "schemaVersion": 2,
+  "name": "my-custom-4g",
+  "description": "Custom team profile",
+  "network": {
+    "downloadKbps": 5000,
+    "uploadKbps": 1500,
+    "rttMs": 100,
+    "jitterMs": 0,
+    "packetLossPct": 0
+  },
+  "device": { "cpuSlowdown": 4, "memoryMb": 2048, "cpus": 2 },
+  "provenance": {
+    "network": {
+      "downloadKbps": { "basis": "assumption", "source": "", "notes": "team target" },
+      "uploadKbps": { "basis": "assumption", "source": "", "notes": "team target" },
+      "rttMs": { "basis": "assumption", "source": "", "notes": "team target" },
+      "jitterMs": { "basis": "assumption", "source": "", "notes": "none applied" },
+      "packetLossPct": { "basis": "assumption", "source": "", "notes": "none applied" }
+    },
+    "device": {
+      "cpuSlowdown": { "basis": "assumption", "source": "", "notes": "runner CPU multiplier" },
+      "memoryMb": { "basis": "assumption", "source": "", "notes": "container limit" },
+      "cpus": { "basis": "assumption", "source": "", "notes": "container quota" }
+    }
+  }
+}
+```
+
+Any field marked `"basis": "data"` must provide a non-empty `source`. A preset is derived as `verified` only when every `network` field has `"basis": "data"`.
 
 ## Example PR comment
 
@@ -146,7 +198,7 @@ Does **not** emulate real Android device thermal throttling or OEM memory killer
 | `base-dir` | No | _(empty)_ | Static directory for base version (mutually exclusive with base-url/head-url). |
 | `head-dir` | No | _(empty)_ | Static directory for head version (mutually exclusive with base-url/head-url). |
 | `flow` | No | _(empty)_ | Optional flow JSON path in caller repo (default: one-step goto). |
-| `preset` | No | _(empty)_ | Built-in preset name from @vitaltest/presets. |
+| `preset` | No | `india-4g-p20` | Built-in preset name from `@vitaltest/presets` (defaults to `india-4g-p20` when neither `preset` nor `preset-file` is set). |
 | `preset-file` | No | _(empty)_ | Path to a custom preset JSON file. |
 | `pairs` | No | `3` | Initial number of alternating ABBA pairs (default 3). |
 | `shaping` | No | `auto` | Shaping mode: auto \| netem \| cdp \| none. |
@@ -185,7 +237,7 @@ All numbers below come from actual GitHub Actions runs recorded in this reposito
 - Tests **public/container-reachable URLs or static build directories**—no direct localhost app startup yet.
 - **Advisory only:** never blocks merges in v1; errors post a neutral notice and exit `0`.
 - **Thresholds are not yet validated** across many real production sites.
-- **Preset RTT, jitter, and packet loss are assumptions** until `provenance.verified === true`. Bandwidth percentiles in `fixtures/presets/flake/` come from TRAI MySpeed (Feb–Mar 2025, GODL); see [`pipelines/trai/ATTRIBUTION.md`](./pipelines/trai/ATTRIBUTION.md).
+- **Preset RTT, jitter, and packet loss are assumptions** (and presets stay derived-unverified until every network field has `basis: "data"`). Bandwidth percentiles in `india-4g-p10`, `india-4g-p20`, and `india-4g-p50` come from TRAI MySpeed (Feb–Mar 2025, GODL); see [`pipelines/trai/ATTRIBUTION.md`](./pipelines/trai/ATTRIBUTION.md).
 - Under `3%` packet loss, LCP on a deterministic fixture swung `6.5 s – 18.6 s` (`cv = 0.45`). High-loss presets run in **resilience mode** (min/median/max only, no verdicts).
 - Does **not** emulate real Android thermal throttling or OEM OOM tab kills. CPU slowdown is a multiplier on the runner CPU. TBT and scripted click-to-paint are lab proxies for INP, not INP itself.
 - GitHub-hosted runners are typically in the US; distance to non-US origins adds latency.
