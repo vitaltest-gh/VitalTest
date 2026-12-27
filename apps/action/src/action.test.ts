@@ -508,6 +508,106 @@ describe("renderComment honesty rules & golden files (6 fixtures)", () => {
     expect(md).toContain("no NET_ADMIN");
   });
 
+  it("renders per-field provenance for v2 presets and appends verbatim TRAI attribution when any field source starts with TRAI", () => {
+    const fx = loadFixture("unchanged.json");
+    fx.environment.preset = {
+      name: "india-4g-p20",
+      schemaVersion: 2,
+      sourceSchemaVersion: 2,
+      verified: false,
+      source: "TRAI MySpeed, Feb-Mar 2025, 8 non-metro circles x 3 operators, cleaned pooled P20, see pipelines/trai",
+      origin: "builtin",
+      path: null,
+      network: {
+        downloadKbps: 4087,
+        uploadKbps: 802,
+        rttMs: 150,
+        jitterMs: 0,
+        packetLossPct: 0,
+      },
+      device: {
+        cpuSlowdown: 4,
+        memoryMb: 2048,
+        cpus: 2,
+      },
+      fieldProvenance: {
+        network: {
+          downloadKbps: {
+            basis: "data",
+            source: "TRAI MySpeed, Feb-Mar 2025, 8 non-metro circles x 3 operators, cleaned pooled P20, see pipelines/trai",
+            notes: "P20",
+          },
+          uploadKbps: {
+            basis: "data",
+            source: "TRAI MySpeed, Feb-Mar 2025, 8 non-metro circles x 3 operators, cleaned pooled P20, see pipelines/trai",
+            notes: "P20",
+          },
+          rttMs: { basis: "assumption", source: "", notes: "assumed" },
+          jitterMs: { basis: "assumption", source: "", notes: "none" },
+          packetLossPct: { basis: "assumption", source: "", notes: "none" },
+        },
+        device: {
+          cpuSlowdown: { basis: "assumption", source: "", notes: "multiplier" },
+          memoryMb: { basis: "assumption", source: "", notes: "limit" },
+          cpus: { basis: "assumption", source: "", notes: "quota" },
+        },
+      },
+    };
+    const md = renderComment(fx);
+    assertHonestyRules(md, "v2-per-field");
+    expect(md).toContain(
+      "Download 4087 kbps / upload 802 kbps: TRAI MySpeed (data). RTT 150 ms: assumption. Jitter/loss: none applied. CPU slowdown 4x: assumption."
+    );
+    expect(md).toContain(`Attribution: ${TRAI_ATTRIBUTION_TEXT}`);
+  });
+
+  it("renders adapted v1 presets with all fields marked as assumptions", () => {
+    const fx = loadFixture("unchanged.json");
+    fx.environment.preset = {
+      name: "legacy-custom",
+      schemaVersion: 2,
+      sourceSchemaVersion: 1,
+      verified: false,
+      source: "",
+      origin: "custom",
+      path: "legacy.json",
+      network: {
+        downloadKbps: 2500,
+        uploadKbps: 800,
+        rttMs: 120,
+        jitterMs: 20,
+        packetLossPct: 0,
+      },
+      device: {
+        cpuSlowdown: 4,
+        memoryMb: 2048,
+        cpus: 2,
+      },
+      fieldProvenance: {
+        network: {
+          downloadKbps: { basis: "assumption", source: "", notes: "v1" },
+          uploadKbps: { basis: "assumption", source: "", notes: "v1" },
+          rttMs: { basis: "assumption", source: "", notes: "v1" },
+          jitterMs: { basis: "assumption", source: "", notes: "v1" },
+          packetLossPct: { basis: "assumption", source: "", notes: "v1" },
+        },
+        device: {
+          cpuSlowdown: { basis: "assumption", source: "", notes: "v1" },
+          memoryMb: { basis: "assumption", source: "", notes: "v1" },
+          cpus: { basis: "assumption", source: "", notes: "v1" },
+        },
+      },
+    };
+    const md = renderComment(fx);
+    assertHonestyRules(md, "v1-adapted");
+    expect(md).toContain("Download 2500 kbps / upload 800 kbps: assumption.");
+    expect(md).toContain("RTT 120 ms: assumption.");
+    expect(md).toContain("jitter 20 ms (assumption)");
+    expect(md).toContain("CPU slowdown 4x: assumption.");
+    expect(md).toContain("Legacy schemaVersion 1 preset");
+    expect(md).not.toContain("(data)");
+  });
+
   it("enforces 60,000 char size guard by truncating informational blocks first", () => {
     const fx = loadFixture("unchanged.json");
     fx.lcpDiagnostics = {

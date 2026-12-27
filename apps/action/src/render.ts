@@ -187,10 +187,37 @@ export interface CompareResultInput {
     preset: {
       name: string;
       schemaVersion: number;
+      sourceSchemaVersion?: 1 | 2;
       verified: boolean;
       source: string;
       origin: "builtin" | "custom";
       path: string | null;
+      network?: {
+        downloadKbps: number;
+        uploadKbps: number;
+        rttMs: number;
+        jitterMs: number;
+        packetLossPct: number;
+      };
+      device?: {
+        cpuSlowdown: number;
+        memoryMb: number;
+        cpus: number;
+      };
+      fieldProvenance?: {
+        network: {
+          downloadKbps: { basis: "data" | "assumption"; source: string; notes: string };
+          uploadKbps: { basis: "data" | "assumption"; source: string; notes: string };
+          rttMs: { basis: "data" | "assumption"; source: string; notes: string };
+          jitterMs: { basis: "data" | "assumption"; source: string; notes: string };
+          packetLossPct: { basis: "data" | "assumption"; source: string; notes: string };
+        };
+        device: {
+          cpuSlowdown: { basis: "data" | "assumption"; source: string; notes: string };
+          memoryMb: { basis: "data" | "assumption"; source: string; notes: string };
+          cpus: { basis: "data" | "assumption"; source: string; notes: string };
+        };
+      };
     };
     shapingMethod: string;
     shapingFallbackReason?: string | null;
@@ -474,7 +501,7 @@ function buildHeadline(
     return {
       heading: "## VitalTest: Resilience profile (no verdicts)",
       subline:
-        "Packet loss exceeds the verdict-capable threshold (>1%). Min, median, and max are shown per side without regression verdicts.",
+        "This preset is a **resilience profile** (>1% packet loss): run-to-run variation is too high for reliable median diffing, so no regression verdicts are emitted. Inspect min, median, and max per side below.",
     };
   }
   if (ov === "INCONCLUSIVE") {
@@ -894,6 +921,82 @@ function buildEnvironmentLine(
   return `**Environment:** shaping=${shapingLabel} · CPU slowdown: requested \`${requested}\`, effective median base \`${baseEff}\`, head \`${headEff}\` · invalid passes replaced: \`${replaced}\` (base ${compare.base.cpuThrottleRetryCount}, head ${compare.head.cpuThrottleRetryCount}) · CPU: \`${escapeCell(cpuDisplay)}\` · preset: \`${escapeCell(env.preset.name)}\`.${fallbackNote}`;
 }
 
+function shortSourceLabel(source: string): string {
+  const trimmed = source.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("TRAI")) return "TRAI MySpeed";
+  const firstComma = trimmed.indexOf(",");
+  return firstComma > 0 ? trimmed.slice(0, firstComma).trim() : trimmed;
+}
+
+function formatBasisPhrase(field: { basis: "data" | "assumption"; source: string }): string {
+  const label = shortSourceLabel(field.source);
+  if (field.basis === "data") {
+    return label ? `${escapeCell(label)} (data)` : "data";
+  }
+  return label ? `${escapeCell(label)} (assumption)` : "assumption";
+}
+
+function hasTraiSource(preset: CompareResultInput["environment"]["preset"]): boolean {
+  if (preset.source.trim().startsWith("TRAI")) return true;
+  if (preset.fieldProvenance) {
+    const allFields = [
+      ...Object.values(preset.fieldProvenance.network),
+      ...Object.values(preset.fieldProvenance.device),
+    ];
+    if (allFields.some((f) => f.source.trim().startsWith("TRAI"))) return true;
+  }
+  return false;
+}
+
+function buildPerFieldProvenanceLine(
+  preset: CompareResultInput["environment"]["preset"]
+): string | null {
+  const fp = preset.fieldProvenance;
+  const net = preset.network;
+  if (!fp || !net) return null;
+
+  const segments: string[] = [];
+  const dlLabel = formatBasisPhrase(fp.network.downloadKbps);
+  const ulLabel = formatBasisPhrase(fp.network.uploadKbps);
+  if (dlLabel === ulLabel) {
+    segments.push(`Download ${net.downloadKbps} kbps / upload ${net.uploadKbps} kbps: ${dlLabel}.`);
+  } else {
+    segments.push(`Download ${net.downloadKbps} kbps: ${dlLabel}.`);
+    segments.push(`Upload ${net.uploadKbps} kbps: ${ulLabel}.`);
+  }
+
+  segments.push(`RTT ${net.rttMs} ms: ${formatBasisPhrase(fp.network.rttMs)}.`);
+
+  if (net.jitterMs === 0 && net.packetLossPct === 0) {
+    segments.push("Jitter/loss: none applied.");
+  } else {
+    const jl: string[] = [];
+    if (net.jitterMs === 0) {
+      jl.push("jitter none");
+    } else {
+      jl.push(`jitter ${net.jitterMs} ms (${formatBasisPhrase(fp.network.jitterMs)})`);
+    }
+    if (net.packetLossPct === 0) {
+      jl.push("loss none");
+    } else {
+      jl.push(`loss ${net.packetLossPct}% (${formatBasisPhrase(fp.network.packetLossPct)})`);
+    }
+    segments.push(`Jitter/loss: ${jl.join(", ")}.`);
+  }
+
+  if (preset.device) {
+    segments.push(
+      `CPU slowdown ${preset.device.cpuSlowdown}x: ${formatBasisPhrase(fp.device.cpuSlowdown)}.`
+    );
+  }
+
+  if (preset.sourceSchemaVersion === 1) {
+    segments.push("(Legacy schemaVersion 1 preset — all fields treated as assumptions.)");
+  }
+  return segments.join(" ");
+}
+
 function buildAssumptionsFooter(compare: CompareResultInput): string {
   const env = compare.environment;
   const preset = env.preset;
@@ -904,7 +1007,7 @@ function buildAssumptionsFooter(compare: CompareResultInput): string {
 
   lines.push("---");
   const presetMeta: string[] = [`origin: \`${preset.origin}\``];
-  if (trimmedSource.length > 0) {
+  if (trimmedSource.length > 0 && !preset.fieldProvenance) {
     presetMeta.push(`source: ${escapeCell(trimmedSource)}`);
   }
   const presetParts: string[] = [
@@ -919,12 +1022,16 @@ function buildAssumptionsFooter(compare: CompareResultInput): string {
     );
   }
   lines.push(`**Assumptions & limits:** ${presetParts.join(" · ")}.`);
-  if (!preset.verified) {
+
+  const perFieldLine = buildPerFieldProvenanceLine(preset);
+  if (perFieldLine) {
+    lines.push(perFieldLine);
+  } else if (!preset.verified) {
     lines.push(
       "The network numbers in this preset are assumptions or placeholders, not values measured from public data."
     );
   }
-  if (trimmedSource.startsWith("TRAI")) {
+  if (hasTraiSource(preset)) {
     lines.push(`Attribution: ${TRAI_ATTRIBUTION_TEXT}`);
   }
   lines.push(

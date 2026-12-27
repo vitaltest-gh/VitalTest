@@ -23,7 +23,7 @@ inputs:
     required: false
     default: ""
   preset:
-    description: "Built-in preset name from @vitaltest/presets."
+    description: "Built-in preset name from @vitaltest/presets (defaults to india-4g-p20 when neither preset nor preset-file is set)."
     required: false
     default: ""
   preset-file:

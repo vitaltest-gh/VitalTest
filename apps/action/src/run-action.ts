@@ -22,12 +22,14 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as core from "@actions/core";
 import { Octokit } from "@octokit/rest";
@@ -36,6 +38,8 @@ import { redactSecrets, upsertComment, type OctokitLike } from "./comment.js";
 import { renderComment, REPORT_MARKER, type CompareResultInput } from "./render.js";
 
 export const RUNNER_IMAGE = "vitaltest-runner:1.65.2";
+export const DEFAULT_PRESET = "india-4g-p20";
+const PRESETS_REL_DIR = join("packages", "presets", "src", "presets");
 const STATIC_PORT = 8080;
 const PROBE_PATH = "/__vitaltest/probe.bin";
 const STATIC_READY_TIMEOUT_MS = 30_000;
@@ -275,9 +279,11 @@ export function parseActionInputs(
     defaultOrigins = [`http://base:${STATIC_PORT}`, `http://head:${STATIC_PORT}`];
   }
 
-  if (Boolean(parsed.preset) === Boolean(parsed.presetFile)) {
-    throw new Error("Provide exactly one of preset or preset-file.");
+  if (parsed.preset && parsed.presetFile) {
+    throw new Error("preset and preset-file are mutually exclusive; provide only one.");
   }
+  const effectivePreset =
+    parsed.preset ?? (parsed.presetFile ? undefined : DEFAULT_PRESET);
 
   const headers = parseMultilineHeaders(parsed.headersRaw);
   let headerOrigins: string[];
@@ -306,7 +312,7 @@ export function parseActionInputs(
       baseDir: parsed.baseDir,
       headDir: parsed.headDir,
       flow: parsed.flow,
-      preset: parsed.preset,
+      preset: effectivePreset,
       presetFile: parsed.presetFile,
       pairs: parsed.pairs,
       shaping: parsed.shaping,
@@ -427,6 +433,71 @@ function formatPhaseTimingsSummary(
   ].join("\n");
 }
 
+export function listBuiltinPresets(actionRoot: string): string[] {
+  const dir = resolve(actionRoot, PRESETS_REL_DIR);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((file) => file.endsWith(".json"))
+    .map((file) => file.slice(0, -".json".length))
+    .sort();
+}
+
+export function resolveFlowPath(flowInput: string, workspaceDir: string): string {
+  const rootAbs = resolve(workspaceDir);
+  const candidate = resolve(rootAbs, flowInput);
+  const rel = relative(rootAbs, candidate);
+  if (rel.startsWith("..") || isAbsolute(rel)) {
+    throw new Error(
+      `flow path "${flowInput}" escapes GITHUB_WORKSPACE (${rootAbs}).`
+    );
+  }
+  if (!existsSync(candidate)) {
+    throw new Error(`flow file does not exist in workspace: ${flowInput}`);
+  }
+  const rootReal = realpathSync(rootAbs);
+  const candidateReal = realpathSync(candidate);
+  const relReal = relative(rootReal, candidateReal);
+  if (relReal.startsWith("..") || isAbsolute(relReal)) {
+    throw new Error(
+      `flow path "${flowInput}" resolves via symlink outside GITHUB_WORKSPACE (${rootAbs}).`
+    );
+  }
+  return candidateReal;
+}
+
+export function rewriteFlowForTarget(
+  rawFlowJson: string,
+  targetOrigin: string
+): string {
+  const parsed = JSON.parse(rawFlowJson) as {
+    name?: unknown;
+    steps?: Array<{ type?: unknown; url?: unknown }>;
+  };
+  if (!parsed || !Array.isArray(parsed.steps)) {
+    throw new Error("Invalid flow JSON: expected a 'steps' array.");
+  }
+  const firstGoto = parsed.steps.find(
+    (s) => s && s.type === "goto" && typeof s.url === "string"
+  );
+  const originalOrigin =
+    firstGoto && typeof firstGoto.url === "string"
+      ? new URL(firstGoto.url).origin
+      : null;
+  const target = new URL(targetOrigin);
+  const updatedSteps = parsed.steps.map((step) => {
+    if (step && step.type === "goto" && typeof step.url === "string") {
+      const stepUrl = new URL(step.url);
+      if (originalOrigin && stepUrl.origin === originalOrigin) {
+        stepUrl.protocol = target.protocol;
+        stepUrl.host = target.host;
+        return { ...step, url: stepUrl.toString() };
+      }
+    }
+    return step;
+  });
+  return JSON.stringify({ ...parsed, steps: updatedSteps }, null, 2);
+}
+
 function readPresetLimits(
   presetName: string | undefined,
   presetFile: string | undefined,
@@ -438,7 +509,7 @@ function readPresetLimits(
     candidates.push(resolve(cwd, presetFile), resolve(actionRoot, presetFile));
   } else if (presetName) {
     candidates.push(
-      resolve(actionRoot, "packages/presets/presets", `${presetName}.json`)
+      resolve(actionRoot, PRESETS_REL_DIR, `${presetName}.json`)
     );
   }
   for (const path of candidates) {
@@ -689,6 +760,15 @@ export async function runActionOrchestrator(
       if (value) {
         secretValues.push(value);
         maskSecret(value);
+      }
+    }
+
+    if (!inputs.presetFile) {
+      const validPresets = listBuiltinPresets(deps.actionRoot);
+      if (validPresets.length > 0 && !validPresets.includes(inputs.preset!)) {
+        throw new Error(
+          `Unknown preset "${inputs.preset}". Valid presets: ${validPresets.join(", ")}`
+        );
       }
     }
 
@@ -966,15 +1046,27 @@ export async function runActionOrchestrator(
     }
 
     if (inputs.flow) {
-      const flowAbs = resolve(deps.cwd, inputs.flow);
-      if (!existsSync(flowAbs)) {
-        throw new Error(`flow file does not exist: ${inputs.flow}`);
+      const workspaceDir = emptyToUndefined(deps.env.GITHUB_WORKSPACE) ?? deps.cwd;
+      const flowAbs = resolveFlowPath(inputs.flow, workspaceDir);
+      const rawFlow = readFileSync(flowAbs, "utf8");
+      if (!tempEnvDir) {
+        tempEnvDir = mkdtempSync(join(tmpdir(), "vitaltest-env-"));
+        chmodSync(tempEnvDir, 0o700);
       }
-      dockerArgs.push("-v", `${flowAbs}:/tmp/vitaltest-flow.json:ro`);
-      headTarget = "/tmp/vitaltest-flow.json";
-      if (inputs.mode === "url") {
-        baseTarget = "/tmp/vitaltest-flow.json";
-      }
+      const baseOrigin = new URL(baseTarget).origin;
+      const headOrigin = new URL(headTarget).origin;
+      const baseFlowPath = join(tempEnvDir, "base-flow.json");
+      const headFlowPath = join(tempEnvDir, "head-flow.json");
+      writeFileSync(baseFlowPath, rewriteFlowForTarget(rawFlow, baseOrigin), "utf8");
+      writeFileSync(headFlowPath, rewriteFlowForTarget(rawFlow, headOrigin), "utf8");
+      dockerArgs.push(
+        "-v",
+        `${baseFlowPath}:/tmp/vitaltest-base-flow.json:ro`,
+        "-v",
+        `${headFlowPath}:/tmp/vitaltest-head-flow.json:ro`
+      );
+      baseTarget = "/tmp/vitaltest-base-flow.json";
+      headTarget = "/tmp/vitaltest-head-flow.json";
     }
 
     dockerArgs.push(

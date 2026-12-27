@@ -4,7 +4,7 @@
 
 **Run:** preset `c5-loss-3` · 2026-12-26 08:41:04 UTC
 
-Packet loss exceeds the verdict-capable threshold (>1%). Min, median, and max are shown per side without regression verdicts.
+This preset is a **resilience profile** (>1% packet loss): run-to-run variation is too high for reliable median diffing, so no regression verdicts are emitted. Inspect min, median, and max per side below.
 
 | Metric | Base min / med / max | Head min / med / max | Status |
 |---|---|---|---|

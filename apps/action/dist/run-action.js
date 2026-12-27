@@ -19209,12 +19209,14 @@ import {
   existsSync as existsSync2,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // ../../node_modules/.pnpm/@actions+core@3.0.1/node_modules/@actions/core/lib/command.js
@@ -43794,7 +43796,7 @@ function buildHeadline(compare, showUrls) {
   if (compare.lossRegime === "resilience" || ov === "RESILIENCE_ONLY") {
     return {
       heading: "## VitalTest: Resilience profile (no verdicts)",
-      subline: "Packet loss exceeds the verdict-capable threshold (>1%). Min, median, and max are shown per side without regression verdicts."
+      subline: "This preset is a **resilience profile** (>1% packet loss): run-to-run variation is too high for reliable median diffing, so no regression verdicts are emitted. Inspect min, median, and max per side below."
     };
   }
   if (ov === "INCONCLUSIVE") {
@@ -44112,6 +44114,71 @@ function buildEnvironmentLine(compare, showUrls) {
   const cpuDisplay = formatCpuModel(env.host.cpuModel);
   return `**Environment:** shaping=${shapingLabel} \xB7 CPU slowdown: requested \`${requested}\`, effective median base \`${baseEff}\`, head \`${headEff}\` \xB7 invalid passes replaced: \`${replaced}\` (base ${compare.base.cpuThrottleRetryCount}, head ${compare.head.cpuThrottleRetryCount}) \xB7 CPU: \`${escapeCell(cpuDisplay)}\` \xB7 preset: \`${escapeCell(env.preset.name)}\`.${fallbackNote}`;
 }
+function shortSourceLabel(source) {
+  const trimmed = source.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("TRAI")) return "TRAI MySpeed";
+  const firstComma = trimmed.indexOf(",");
+  return firstComma > 0 ? trimmed.slice(0, firstComma).trim() : trimmed;
+}
+function formatBasisPhrase(field) {
+  const label = shortSourceLabel(field.source);
+  if (field.basis === "data") {
+    return label ? `${escapeCell(label)} (data)` : "data";
+  }
+  return label ? `${escapeCell(label)} (assumption)` : "assumption";
+}
+function hasTraiSource(preset) {
+  if (preset.source.trim().startsWith("TRAI")) return true;
+  if (preset.fieldProvenance) {
+    const allFields = [
+      ...Object.values(preset.fieldProvenance.network),
+      ...Object.values(preset.fieldProvenance.device)
+    ];
+    if (allFields.some((f) => f.source.trim().startsWith("TRAI"))) return true;
+  }
+  return false;
+}
+function buildPerFieldProvenanceLine(preset) {
+  const fp = preset.fieldProvenance;
+  const net = preset.network;
+  if (!fp || !net) return null;
+  const segments = [];
+  const dlLabel = formatBasisPhrase(fp.network.downloadKbps);
+  const ulLabel = formatBasisPhrase(fp.network.uploadKbps);
+  if (dlLabel === ulLabel) {
+    segments.push(`Download ${net.downloadKbps} kbps / upload ${net.uploadKbps} kbps: ${dlLabel}.`);
+  } else {
+    segments.push(`Download ${net.downloadKbps} kbps: ${dlLabel}.`);
+    segments.push(`Upload ${net.uploadKbps} kbps: ${ulLabel}.`);
+  }
+  segments.push(`RTT ${net.rttMs} ms: ${formatBasisPhrase(fp.network.rttMs)}.`);
+  if (net.jitterMs === 0 && net.packetLossPct === 0) {
+    segments.push("Jitter/loss: none applied.");
+  } else {
+    const jl = [];
+    if (net.jitterMs === 0) {
+      jl.push("jitter none");
+    } else {
+      jl.push(`jitter ${net.jitterMs} ms (${formatBasisPhrase(fp.network.jitterMs)})`);
+    }
+    if (net.packetLossPct === 0) {
+      jl.push("loss none");
+    } else {
+      jl.push(`loss ${net.packetLossPct}% (${formatBasisPhrase(fp.network.packetLossPct)})`);
+    }
+    segments.push(`Jitter/loss: ${jl.join(", ")}.`);
+  }
+  if (preset.device) {
+    segments.push(
+      `CPU slowdown ${preset.device.cpuSlowdown}x: ${formatBasisPhrase(fp.device.cpuSlowdown)}.`
+    );
+  }
+  if (preset.sourceSchemaVersion === 1) {
+    segments.push("(Legacy schemaVersion 1 preset \u2014 all fields treated as assumptions.)");
+  }
+  return segments.join(" ");
+}
 function buildAssumptionsFooter(compare) {
   const env = compare.environment;
   const preset = env.preset;
@@ -44121,7 +44188,7 @@ function buildAssumptionsFooter(compare) {
   const lines = [];
   lines.push("---");
   const presetMeta = [`origin: \`${preset.origin}\``];
-  if (trimmedSource.length > 0) {
+  if (trimmedSource.length > 0 && !preset.fieldProvenance) {
     presetMeta.push(`source: ${escapeCell(trimmedSource)}`);
   }
   const presetParts = [
@@ -44136,12 +44203,15 @@ function buildAssumptionsFooter(compare) {
     );
   }
   lines.push(`**Assumptions & limits:** ${presetParts.join(" \xB7 ")}.`);
-  if (!preset.verified) {
+  const perFieldLine = buildPerFieldProvenanceLine(preset);
+  if (perFieldLine) {
+    lines.push(perFieldLine);
+  } else if (!preset.verified) {
     lines.push(
       "The network numbers in this preset are assumptions or placeholders, not values measured from public data."
     );
   }
-  if (trimmedSource.startsWith("TRAI")) {
+  if (hasTraiSource(preset)) {
     lines.push(`Attribution: ${TRAI_ATTRIBUTION_TEXT}`);
   }
   lines.push(
@@ -44416,6 +44486,8 @@ async function upsertComment(params) {
 
 // src/run-action.ts
 var RUNNER_IMAGE = "vitaltest-runner:1.65.2";
+var DEFAULT_PRESET = "india-4g-p20";
+var PRESETS_REL_DIR = join("packages", "presets", "src", "presets");
 var STATIC_PORT = 8080;
 var PROBE_PATH = "/__vitaltest/probe.bin";
 var STATIC_READY_TIMEOUT_MS = 3e4;
@@ -44584,9 +44656,10 @@ function parseActionInputs(env) {
     mode = "static";
     defaultOrigins = [`http://base:${STATIC_PORT}`, `http://head:${STATIC_PORT}`];
   }
-  if (Boolean(parsed.preset) === Boolean(parsed.presetFile)) {
-    throw new Error("Provide exactly one of preset or preset-file.");
+  if (parsed.preset && parsed.presetFile) {
+    throw new Error("preset and preset-file are mutually exclusive; provide only one.");
   }
+  const effectivePreset = parsed.preset ?? (parsed.presetFile ? void 0 : DEFAULT_PRESET);
   const headers = parseMultilineHeaders(parsed.headersRaw);
   let headerOrigins;
   if (parsed.headerOriginsRaw) {
@@ -44609,7 +44682,7 @@ function parseActionInputs(env) {
       baseDir: parsed.baseDir,
       headDir: parsed.headDir,
       flow: parsed.flow,
-      preset: parsed.preset,
+      preset: effectivePreset,
       presetFile: parsed.presetFile,
       pairs: parsed.pairs,
       shaping: parsed.shaping,
@@ -44700,13 +44773,63 @@ function formatPhaseTimingsSummary(timingsMs) {
     ""
   ].join("\n");
 }
+function listBuiltinPresets(actionRoot) {
+  const dir = resolve(actionRoot, PRESETS_REL_DIR);
+  if (!existsSync2(dir)) return [];
+  return readdirSync(dir).filter((file2) => file2.endsWith(".json")).map((file2) => file2.slice(0, -".json".length)).sort();
+}
+function resolveFlowPath(flowInput, workspaceDir) {
+  const rootAbs = resolve(workspaceDir);
+  const candidate = resolve(rootAbs, flowInput);
+  const rel = relative(rootAbs, candidate);
+  if (rel.startsWith("..") || isAbsolute(rel)) {
+    throw new Error(
+      `flow path "${flowInput}" escapes GITHUB_WORKSPACE (${rootAbs}).`
+    );
+  }
+  if (!existsSync2(candidate)) {
+    throw new Error(`flow file does not exist in workspace: ${flowInput}`);
+  }
+  const rootReal = realpathSync(rootAbs);
+  const candidateReal = realpathSync(candidate);
+  const relReal = relative(rootReal, candidateReal);
+  if (relReal.startsWith("..") || isAbsolute(relReal)) {
+    throw new Error(
+      `flow path "${flowInput}" resolves via symlink outside GITHUB_WORKSPACE (${rootAbs}).`
+    );
+  }
+  return candidateReal;
+}
+function rewriteFlowForTarget(rawFlowJson, targetOrigin) {
+  const parsed = JSON.parse(rawFlowJson);
+  if (!parsed || !Array.isArray(parsed.steps)) {
+    throw new Error("Invalid flow JSON: expected a 'steps' array.");
+  }
+  const firstGoto = parsed.steps.find(
+    (s) => s && s.type === "goto" && typeof s.url === "string"
+  );
+  const originalOrigin = firstGoto && typeof firstGoto.url === "string" ? new URL(firstGoto.url).origin : null;
+  const target = new URL(targetOrigin);
+  const updatedSteps = parsed.steps.map((step) => {
+    if (step && step.type === "goto" && typeof step.url === "string") {
+      const stepUrl = new URL(step.url);
+      if (originalOrigin && stepUrl.origin === originalOrigin) {
+        stepUrl.protocol = target.protocol;
+        stepUrl.host = target.host;
+        return { ...step, url: stepUrl.toString() };
+      }
+    }
+    return step;
+  });
+  return JSON.stringify({ ...parsed, steps: updatedSteps }, null, 2);
+}
 function readPresetLimits(presetName, presetFile, cwd, actionRoot) {
   const candidates = [];
   if (presetFile) {
     candidates.push(resolve(cwd, presetFile), resolve(actionRoot, presetFile));
   } else if (presetName) {
     candidates.push(
-      resolve(actionRoot, "packages/presets/presets", `${presetName}.json`)
+      resolve(actionRoot, PRESETS_REL_DIR, `${presetName}.json`)
     );
   }
   for (const path of candidates) {
@@ -44906,6 +45029,14 @@ async function runActionOrchestrator(deps) {
       if (value) {
         secretValues.push(value);
         maskSecret(value);
+      }
+    }
+    if (!inputs.presetFile) {
+      const validPresets = listBuiltinPresets(deps.actionRoot);
+      if (validPresets.length > 0 && !validPresets.includes(inputs.preset)) {
+        throw new Error(
+          `Unknown preset "${inputs.preset}". Valid presets: ${validPresets.join(", ")}`
+        );
       }
     }
     if (inputs.shaping === "auto" || inputs.shaping === "netem") {
@@ -45153,15 +45284,27 @@ async function runActionOrchestrator(deps) {
       containerPresetArgs = ["--preset", inputs.preset];
     }
     if (inputs.flow) {
-      const flowAbs = resolve(deps.cwd, inputs.flow);
-      if (!existsSync2(flowAbs)) {
-        throw new Error(`flow file does not exist: ${inputs.flow}`);
+      const workspaceDir = emptyToUndefined(deps.env.GITHUB_WORKSPACE) ?? deps.cwd;
+      const flowAbs = resolveFlowPath(inputs.flow, workspaceDir);
+      const rawFlow = readFileSync(flowAbs, "utf8");
+      if (!tempEnvDir) {
+        tempEnvDir = mkdtempSync(join(tmpdir(), "vitaltest-env-"));
+        chmodSync(tempEnvDir, 448);
       }
-      dockerArgs.push("-v", `${flowAbs}:/tmp/vitaltest-flow.json:ro`);
-      headTarget = "/tmp/vitaltest-flow.json";
-      if (inputs.mode === "url") {
-        baseTarget = "/tmp/vitaltest-flow.json";
-      }
+      const baseOrigin = new URL(baseTarget).origin;
+      const headOrigin = new URL(headTarget).origin;
+      const baseFlowPath = join(tempEnvDir, "base-flow.json");
+      const headFlowPath = join(tempEnvDir, "head-flow.json");
+      writeFileSync(baseFlowPath, rewriteFlowForTarget(rawFlow, baseOrigin), "utf8");
+      writeFileSync(headFlowPath, rewriteFlowForTarget(rawFlow, headOrigin), "utf8");
+      dockerArgs.push(
+        "-v",
+        `${baseFlowPath}:/tmp/vitaltest-base-flow.json:ro`,
+        "-v",
+        `${headFlowPath}:/tmp/vitaltest-head-flow.json:ro`
+      );
+      baseTarget = "/tmp/vitaltest-base-flow.json";
+      headTarget = "/tmp/vitaltest-head-flow.json";
     }
     dockerArgs.push(
       imageRef,
@@ -45282,12 +45425,16 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   });
 }
 export {
+  DEFAULT_PRESET,
   ImageDigestSchema,
   RUNNER_IMAGE,
   defaultSpawn,
+  listBuiltinPresets,
   parseActionInputs,
   parseMultilineHeaders,
   redactActionText,
+  resolveFlowPath,
+  rewriteFlowForTarget,
   runActionOrchestrator
 };
 /*! Bundled license information:

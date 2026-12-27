@@ -1,10 +1,14 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { OctokitLike } from "./comment.js";
 import {
+  DEFAULT_PRESET,
+  listBuiltinPresets,
   parseActionInputs,
+  resolveFlowPath,
+  rewriteFlowForTarget,
   runActionOrchestrator,
   type SpawnFn,
 } from "./run-action.js";
@@ -33,7 +37,7 @@ describe("parseActionInputs", () => {
         parseActionInputs({
           INPUT_BASE_URL: bad,
           INPUT_HEAD_URL: "https://example.com/",
-          INPUT_PRESET: "tier3-patchy-4g",
+          INPUT_PRESET: "india-4g-p20",
         })
       ).toThrow(/http:\/\/ or https:\/\//);
     }
@@ -44,7 +48,7 @@ describe("parseActionInputs", () => {
         INPUT_HEAD_URL: "https://b.example/",
         INPUT_BASE_DIR: "./base",
         INPUT_HEAD_DIR: "./head",
-        INPUT_PRESET: "tier3-patchy-4g",
+        INPUT_PRESET: "india-4g-p20",
       })
     ).toThrow(/mutually exclusive/);
   });
@@ -53,7 +57,7 @@ describe("parseActionInputs", () => {
     const priv = parseActionInputs({
       INPUT_BASE_URL: "https://a.example/",
       INPUT_HEAD_URL: "https://b.example/",
-      INPUT_PRESET: "tier3-patchy-4g",
+      INPUT_PRESET: "india-4g-p20",
       REPO_PRIVATE: "true",
     });
     expect(priv.inputs.showUrls).toBe(true);
@@ -61,7 +65,7 @@ describe("parseActionInputs", () => {
     const pub = parseActionInputs({
       INPUT_BASE_URL: "https://a.example/",
       INPUT_HEAD_URL: "https://b.example/",
-      INPUT_PRESET: "tier3-patchy-4g",
+      INPUT_PRESET: "india-4g-p20",
       REPO_PRIVATE: "false",
     });
     expect(pub.inputs.showUrls).toBe(false);
@@ -384,7 +388,7 @@ describe("runActionOrchestrator (mock process runner)", () => {
       env: {
         INPUT_BASE_URL: "https://base.example/",
         INPUT_HEAD_URL: "https://head.example/",
-        INPUT_PRESET: "tier2-jio-peak",
+        INPUT_PRESET: "india-4g-p20",
         INPUT_IMAGE_MODE: "pinned",
         VITALTEST_DRY_RUN: "true",
       },
@@ -407,5 +411,97 @@ describe("runActionOrchestrator (mock process runner)", () => {
         c.includes(`docker pull ghcr.io/example/vitaltest-runner@sha256:${"b".repeat(64)}`)
       )
     ).toBe(true);
+  });
+
+  it("defaults preset to india-4g-p20 when neither preset nor preset-file is set, and rejects both", () => {
+    const def = parseActionInputs({
+      INPUT_BASE_URL: "https://a.example/",
+      INPUT_HEAD_URL: "https://b.example/",
+    });
+    expect(def.inputs.preset).toBe(DEFAULT_PRESET);
+    expect(def.inputs.preset).toBe("india-4g-p20");
+
+    const custom = parseActionInputs({
+      INPUT_BASE_URL: "https://a.example/",
+      INPUT_HEAD_URL: "https://b.example/",
+      INPUT_PRESET_FILE: "custom.json",
+    });
+    expect(custom.inputs.preset).toBeUndefined();
+    expect(custom.inputs.presetFile).toBe("custom.json");
+
+    expect(() =>
+      parseActionInputs({
+        INPUT_BASE_URL: "https://a.example/",
+        INPUT_HEAD_URL: "https://b.example/",
+        INPUT_PRESET: "india-4g-p20",
+        INPUT_PRESET_FILE: "custom.json",
+      })
+    ).toThrow(/mutually exclusive/);
+  });
+
+  it("reports valid built-in preset names in neutral comment for unknown preset", async () => {
+    const cwd = makeTempDir("vt-act-badpreset-");
+    const outDir = join(cwd, "out");
+    const actionRoot = resolve(import.meta.dirname, "../../..");
+    const validNames = listBuiltinPresets(actionRoot);
+    expect(validNames).toContain("india-4g-p20");
+
+    const res = await runActionOrchestrator({
+      env: {
+        INPUT_BASE_URL: "https://a.example/",
+        INPUT_HEAD_URL: "https://b.example/",
+        INPUT_PRESET: "does-not-exist",
+        VITALTEST_DRY_RUN: "true",
+      },
+      cwd,
+      actionRoot,
+      outDir,
+      maskSecret: () => {},
+      writeSummary: () => {},
+      setOutput: () => {},
+      logger: () => {},
+      runId: "badpreset",
+    });
+
+    expect(res.exitCode).toBe(0);
+    expect(res.verdict).toBe("ERROR");
+    expect(res.markdown).toContain('Unknown preset "does-not-exist"');
+    for (const name of validNames) {
+      expect(res.markdown).toContain(name);
+    }
+  });
+
+  it("resolves flow relative to GITHUB_WORKSPACE and rejects escapes", () => {
+    const workspace = makeTempDir("vt-ws-");
+    const outside = makeTempDir("vt-out-");
+    mkdirSync(join(workspace, "demo/flows"), { recursive: true });
+    const insideFlow = join(workspace, "demo/flows/search-add.json");
+    const outsideFlow = join(outside, "evil.json");
+    writeFileSync(insideFlow, '{"name":"ok","steps":[]}', "utf8");
+    writeFileSync(outsideFlow, '{"name":"evil","steps":[]}', "utf8");
+
+    expect(resolveFlowPath("demo/flows/search-add.json", workspace)).toBe(insideFlow);
+    expect(() => resolveFlowPath("../evil.json", workspace)).toThrow(/escapes GITHUB_WORKSPACE/);
+    expect(() => resolveFlowPath(outsideFlow, workspace)).toThrow(/escapes GITHUB_WORKSPACE/);
+
+    const linkPath = join(workspace, "escape-link.json");
+    symlinkSync(outsideFlow, linkPath);
+    expect(() => resolveFlowPath("escape-link.json", workspace)).toThrow(/symlink outside GITHUB_WORKSPACE/);
+  });
+
+  it("rewrites flow goto origin for base/head static or URL targets", () => {
+    const raw = JSON.stringify({
+      name: "search-add",
+      steps: [
+        { type: "goto", url: "http://localhost:8080/shop?a=1" },
+        { type: "fill", selector: "#search", value: "rice" },
+        { type: "goto", url: "https://third-party.example/other" },
+      ],
+    });
+    const rewritten = JSON.parse(rewriteFlowForTarget(raw, "http://head:8080")) as {
+      steps: Array<{ type: string; url?: string }>;
+    };
+    expect(rewritten.steps[0]!.url).toBe("http://head:8080/shop?a=1");
+    expect(rewritten.steps[2]!.url).toBe("https://third-party.example/other");
   });
 });
