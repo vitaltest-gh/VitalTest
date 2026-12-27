@@ -1,7 +1,7 @@
 {
   "image": "ghcr.io/vitaltest-gh/vitaltest-runner",
-  "digest": "sha256:0f2fe3a04e54d6065ea67bf04a1dfdf334a12a73def663976c2d79abed11f6ab",
-  "version": "0.1.0",
-  "builtFromSha": "7d9125bfb909016b51686ca87c64c829199bc7bf",
-  "createdAt": "2026-12-26T20:45:47Z"
+  "digest": "sha256:c8234c44c7ef77ca662640c59e005e8210ee1bea0be6c0713acca60c539259c7",
+  "version": "0.2.0",
+  "builtFromSha": "fc112de139d275cddf0275b1a1d4069aa843b631",
+  "createdAt": "2026-12-27T06:42:09Z"
 }
