@@ -1,4 +1,4 @@
-import { listPresets, loadPreset } from "./index.js";
+import { isPresetVerified, listPresets, loadPresetWithMeta } from "./index.js";
 
 const [command, name] = process.argv.slice(2);
 
@@ -11,8 +11,8 @@ if (command !== "show" || !name) {
 }
 
 try {
-  const preset = loadPreset(name);
-  console.log(JSON.stringify(preset, null, 2));
+  const { preset } = loadPresetWithMeta(name);
+  console.log(JSON.stringify({ ...preset, verified: isPresetVerified(preset) }, null, 2));
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
   console.error(message);

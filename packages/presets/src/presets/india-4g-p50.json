@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 2,
+  "name": "india-4g-p50",
+  "description": "Median verdict-capable profile: TRAI cleaned pooled P50 bandwidth with assumed 150 ms RTT, no jitter/loss, and 4x CPU slowdown.",
+  "network": {
+    "downloadKbps": 12790,
+    "uploadKbps": 3671,
+    "rttMs": 150,
+    "jitterMs": 0,
+    "packetLossPct": 0
+  },
+  "device": {
+    "cpuSlowdown": 4,
+    "memoryMb": 2048,
+    "cpus": 2
+  },
+  "provenance": {
+    "network": {
+      "downloadKbps": {
+        "basis": "data",
+        "source": "TRAI MySpeed, Feb-Mar 2025, 8 non-metro circles x 3 operators, cleaned pooled P50, see pipelines/trai",
+        "notes": "Rounded integer from cleaned_pooled.download_kbps.p50 (12790.0 kbps, n=23651)."
+      },
+      "uploadKbps": {
+        "basis": "data",
+        "source": "TRAI MySpeed, Feb-Mar 2025, 8 non-metro circles x 3 operators, cleaned pooled P50, see pipelines/trai",
+        "notes": "Rounded integer from cleaned_pooled.upload_kbps.p50 (3670.5 kbps, n=23818)."
+      },
+      "rttMs": {
+        "basis": "assumption",
+        "source": "",
+        "notes": "Assumed 150 ms RTT; legacy TRAI MySpeed CSV exports do not include latency."
+      },
+      "jitterMs": {
+        "basis": "assumption",
+        "source": "",
+        "notes": "None applied so the profile stays verdict-capable."
+      },
+      "packetLossPct": {
+        "basis": "assumption",
+        "source": "",
+        "notes": "None applied so the profile stays verdict-capable."
+      }
+    },
+    "device": {
+      "cpuSlowdown": {
+        "basis": "assumption",
+        "source": "",
+        "notes": "Multiplier on the runner CPU, not a specific phone model."
+      },
+      "memoryMb": {
+        "basis": "assumption",
+        "source": "",
+        "notes": "Container memory limit."
+      },
+      "cpus": {
+        "basis": "assumption",
+        "source": "",
+        "notes": "Container CPU quota."
+      }
+    }
+  }
+}

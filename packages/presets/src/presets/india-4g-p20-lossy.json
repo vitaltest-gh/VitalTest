@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 2,
+  "name": "india-4g-p20-lossy",
+  "description": "Resilience-only profile (no verdicts): P20 bandwidth with assumed 150 ms RTT, 30 ms jitter, and 3% packet loss.",
+  "network": {
+    "downloadKbps": 4087,
+    "uploadKbps": 802,
+    "rttMs": 150,
+    "jitterMs": 30,
+    "packetLossPct": 3
+  },
+  "device": {
+    "cpuSlowdown": 4,
+    "memoryMb": 2048,
+    "cpus": 2
+  },
+  "provenance": {
+    "network": {
+      "downloadKbps": {
+        "basis": "assumption",
+        "source": "TRAI MySpeed, Feb-Mar 2025, 8 non-metro circles x 3 operators, cleaned pooled P20, see pipelines/trai",
+        "notes": "Bandwidth borrowed from india-4g-p20 (4087.0 kbps); resilience profile as a whole is an assumption."
+      },
+      "uploadKbps": {
+        "basis": "assumption",
+        "source": "TRAI MySpeed, Feb-Mar 2025, 8 non-metro circles x 3 operators, cleaned pooled P20, see pipelines/trai",
+        "notes": "Bandwidth borrowed from india-4g-p20 (802.0 kbps); resilience profile as a whole is an assumption."
+      },
+      "rttMs": {
+        "basis": "assumption",
+        "source": "",
+        "notes": "Assumed 150 ms RTT."
+      },
+      "jitterMs": {
+        "basis": "assumption",
+        "source": "",
+        "notes": "Assumed 30 ms jitter for resilience testing."
+      },
+      "packetLossPct": {
+        "basis": "assumption",
+        "source": "",
+        "notes": "Assumed 3% packet loss; resilience regime emits min/median/max only with no regression verdicts."
+      }
+    },
+    "device": {
+      "cpuSlowdown": {
+        "basis": "assumption",
+        "source": "",
+        "notes": "Multiplier on the runner CPU, not a specific phone model."
+      },
+      "memoryMb": {
+        "basis": "assumption",
+        "source": "",
+        "notes": "Container memory limit."
+      },
+      "cpus": {
+        "basis": "assumption",
+        "source": "",
+        "notes": "Container CPU quota."
+      }
+    }
+  }
+}

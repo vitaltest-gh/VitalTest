@@ -1,9 +1,36 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PresetSchema, type Preset } from "./schema.js";
+import {
+  parsePreset,
+  type ParsedPresetResult,
+  type Preset,
+} from "./schema.js";
 
-export { PresetSchema, type Preset } from "./schema.js";
+export {
+  adaptPresetV1ToV2,
+  FieldProvenanceSchema,
+  isPresetVerified,
+  parsePreset,
+  PresetDeviceSchema,
+  PresetNetworkSchema,
+  PresetProvenanceV2Schema,
+  PresetSchema,
+  PresetV1Schema,
+  PresetV2Schema,
+  ProvenanceBasisSchema,
+  summarizePresetSource,
+  type AnyPreset,
+  type FieldProvenance,
+  type ParsedPresetResult,
+  type Preset,
+  type PresetProvenanceV2,
+  type PresetV1,
+  type PresetV2,
+  type ProvenanceBasis,
+} from "./schema.js";
+
+export const DEFAULT_PRESET = "india-4g-p20";
 
 const PRESETS_DIR = fileURLToPath(new URL("./presets", import.meta.url));
 
@@ -14,7 +41,7 @@ export function listPresets(): string[] {
     .sort();
 }
 
-export function loadPreset(name: string): Preset {
+export function loadPresetWithMeta(name: string): ParsedPresetResult {
   const validNames = listPresets();
   if (!validNames.includes(name)) {
     throw new Error(
@@ -24,5 +51,9 @@ export function loadPreset(name: string): Preset {
 
   const filePath = join(PRESETS_DIR, `${name}.json`);
   const raw: unknown = JSON.parse(readFileSync(filePath, "utf8"));
-  return PresetSchema.parse(raw);
+  return parsePreset(raw);
+}
+
+export function loadPreset(name: string): Preset {
+  return loadPresetWithMeta(name).preset;
 }
