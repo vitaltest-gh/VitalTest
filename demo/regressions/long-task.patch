@@ -1,0 +1,20 @@
+diff --git a/demo/site/app.js b/demo/site/app.js
+index 20407e1..ec7135a 100644
+--- a/demo/site/app.js
++++ b/demo/site/app.js
+@@ -98,4 +98,15 @@
+   });
+ 
+   renderCatalog("");
++  var LOAD_TASK_ITERS = 60000000;
++  function runLoadLongTask() {
++    var x = 0x243f6a88;
++    for (var i = 0; i < LOAD_TASK_ITERS; i++) {
++      x = Math.imul(x ^ i, 0x9e3779b1) >>> 0;
++      x = (x + (x >>> 13)) >>> 0;
++    }
++    window.__demoLoadSink = x;
++  }
++  requestAnimationFrame(function () { setTimeout(runLoadLongTask, 0); });
++
+ })();

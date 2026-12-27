@@ -9,17 +9,28 @@
   <body>
     <main class="container">
       <header class="header">
-        <h1>VitalTest Demo Store</h1>
-        <p class="subtitle">Static dogfood site for PR performance checks.</p>
+        <div>
+          <h1>VitalTest Demo Store</h1>
+          <p class="subtitle">Static dogfood site for PR performance checks.</p>
+        </div>
+        <span id="cart-status" class="cart-badge" aria-live="polite">Cart: 0 item(s)</span>
       </header>
+
       <section class="hero">
         <img id="hero-img" src="./hero.bmp" alt="Demo store hero banner" width="200" height="133" />
         <div class="copy">
           <h2>Everyday Essentials</h2>
-          <p>Deterministic static page with CSS, JavaScript, and one ~80 KB hero image.</p>
-          <button id="cta-btn" type="button">Add to cart</button>
-          <span id="cart-status" aria-live="polite">Cart: 0 item(s)</span>
+          <p>Deterministic static page with CSS, JavaScript, client-side search, cart, and one ~80 KB hero image.</p>
         </div>
+      </section>
+
+      <section class="catalog-section" aria-label="Product catalog">
+        <form id="search-form" class="search-bar" action="#">
+          <input id="search" type="search" placeholder="Search products (e.g. shoes)" aria-label="Search products" />
+          <button id="search-btn" type="submit">Search</button>
+          <span id="result-count" class="result-count" aria-live="polite">30 items</span>
+        </form>
+        <ul id="catalog" class="catalog-grid"></ul>
       </section>
     </main>
     <script src="./app.js" defer></script>

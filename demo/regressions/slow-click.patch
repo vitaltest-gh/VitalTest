@@ -1,0 +1,25 @@
+diff --git a/demo/site/app.js b/demo/site/app.js
+index 20407e1..287b767 100644
+--- a/demo/site/app.js
++++ b/demo/site/app.js
+@@ -92,10 +92,20 @@
+     if (!target || !target.classList || !target.classList.contains("add-to-cart")) {
+       return;
+     }
++    runSlowClickWork();
+     count += 1;
+     cartStatus.textContent = "Cart: " + count + " item(s)";
+     target.textContent = "Added";
+   });
+ 
++  var SLOW_CLICK_ITERS = 18000000;
++  function runSlowClickWork() {
++    var x = 0x12345678;
++    for (var i = 0; i < SLOW_CLICK_ITERS; i++) {
++      x = Math.imul(x ^ i, 0x9e3779b1) >>> 0;
++      x = (x + (x >>> 13)) >>> 0;
++    }
++    window.__demoWorkSink = x;
++  }
+   renderCatalog("");
+ })();
