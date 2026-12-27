@@ -604,7 +604,7 @@ describe("CompareCliOptionsSchema, CompareResultSchema, and markdown", () => {
       CompareCliOptionsSchema.safeParse({
         base: "http://localhost:4173",
         head: "http://localhost:4173/?regress=payload",
-        preset: "tier3-patchy-4g",
+        preset: "india-4g-p20",
         pairs: "3",
         out: "./out",
         shaping: "auto",
@@ -615,7 +615,7 @@ describe("CompareCliOptionsSchema, CompareResultSchema, and markdown", () => {
       CompareCliOptionsSchema.safeParse({
         base: "a.json",
         head: "b.json",
-        preset: "tier3-patchy-4g",
+        preset: "india-4g-p20",
         presetFile: "custom.json",
         pairs: "3",
         out: "./out",
@@ -637,7 +637,7 @@ describe("CompareCliOptionsSchema, CompareResultSchema, and markdown", () => {
       CompareCliOptionsSchema.safeParse({
         base: "a.json",
         head: "b.json",
-        preset: "tier3-patchy-4g",
+        preset: "india-4g-p20",
         pairs: "3",
         maxParallel: "2",
         out: "./out",
@@ -649,7 +649,7 @@ describe("CompareCliOptionsSchema, CompareResultSchema, and markdown", () => {
       CompareCliOptionsSchema.safeParse({
         base: "a.json",
         head: "b.json",
-        preset: "tier3-patchy-4g",
+        preset: "india-4g-p20",
         pairs: "3",
         maxParallel: "1",
         out: "./out",

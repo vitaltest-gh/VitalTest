@@ -42,7 +42,7 @@ services:
       - "--url"
       - "http://fixture:4173/?weight=heavy"
       - "--preset"
-      - "${VITALTEST_PRESET:-tier3-patchy-4g}"
+      - "${VITALTEST_PRESET:-india-4g-p20}"
       - "--passes"
       - "${VITALTEST_PASSES:-3}"
       - "--warmup"

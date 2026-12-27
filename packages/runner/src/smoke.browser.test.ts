@@ -44,7 +44,7 @@ describe.skipIf(!RUN_BROWSER)("browser smoke test (RUN_BROWSER_TESTS=1)", () => 
     }
   });
 
-  it("shows heavier fixture has worse LCP and TBT under tier3-patchy-4g", async () => {
+  it("shows heavier fixture has worse LCP and TBT under india-4g-p20", async () => {
     const light = await runVitaltest({
       flow: {
         name: "smoke-light",
@@ -55,7 +55,7 @@ describe.skipIf(!RUN_BROWSER)("browser smoke test (RUN_BROWSER_TESTS=1)", () => 
           { type: "click", selector: ".add-to-cart", measure: "add-to-cart" },
         ],
       },
-      presetName: "tier3-patchy-4g",
+      presetName: "india-4g-p20",
       passes: 1,
       outDir: join(tempRoot, "light"),
       shaping: "auto",
@@ -71,7 +71,7 @@ describe.skipIf(!RUN_BROWSER)("browser smoke test (RUN_BROWSER_TESTS=1)", () => 
           { type: "click", selector: ".add-to-cart", measure: "add-to-cart" },
         ],
       },
-      presetName: "tier3-patchy-4g",
+      presetName: "india-4g-p20",
       passes: 1,
       outDir: join(tempRoot, "heavy"),
       shaping: "auto",
@@ -165,7 +165,7 @@ describe.skipIf(!RUN_CPU_THROTTLE)("strict CPU throttle test (RUN_CPU_THROTTLE_T
   });
 
   it("scales fixed-work ?cpu=work wall-clock duration by at least 2.5x under 4x CPU throttling", async () => {
-    const preset = loadPreset("tier3-patchy-4g");
+    const preset = loadPreset("india-4g-p20");
     const browser = await chromium.launch({ headless: true });
 
     const measureOnce = async (mode: "none" | "cdp") => {

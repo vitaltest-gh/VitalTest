@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import os from "node:os";
 import { createRequire } from "node:module";
-import type { Preset } from "@vitaltest/presets";
+import {
+  isPresetVerified,
+  summarizePresetSource,
+  type Preset,
+  type PresetProvenanceV2,
+} from "@vitaltest/presets";
 import type { CpuBenchmarkResult } from "./benchmark.js";
 import type { AppliedLimits } from "./cgroup.js";
 import type { ShapingMethod } from "./shaping/cdp.js";
@@ -23,10 +28,24 @@ export interface EnvironmentBlock {
   preset: {
     name: string;
     schemaVersion: number;
+    sourceSchemaVersion?: 1 | 2;
     verified: boolean;
     source: string;
     origin: "builtin" | "custom";
     path: string | null;
+    network?: {
+      downloadKbps: number;
+      uploadKbps: number;
+      rttMs: number;
+      jitterMs: number;
+      packetLossPct: number;
+    };
+    device?: {
+      cpuSlowdown: number;
+      memoryMb: number;
+      cpus: number;
+    };
+    fieldProvenance?: PresetProvenanceV2;
   };
   shapingMethod: ShapingMethod;
   shapingFallbackReason: string | null;
@@ -54,6 +73,7 @@ export function buildEnvironmentBlock(params: {
   preset: Preset;
   presetOrigin?: "builtin" | "custom";
   presetPath?: string | null;
+  presetSourceSchemaVersion?: 1 | 2;
   shapingMethod: ShapingMethod;
   shapingFallbackReason: string | null;
   appliedLimits: AppliedLimits;
@@ -70,10 +90,29 @@ export function buildEnvironmentBlock(params: {
     preset: {
       name: params.preset.name,
       schemaVersion: params.preset.schemaVersion,
-      verified: params.preset.provenance.verified,
-      source: params.preset.provenance.source,
+      ...(params.presetSourceSchemaVersion !== undefined
+        ? { sourceSchemaVersion: params.presetSourceSchemaVersion }
+        : {}),
+      verified: isPresetVerified(params.preset),
+      source: summarizePresetSource(params.preset),
       origin: params.presetOrigin ?? "builtin",
       path: params.presetPath ?? null,
+      network: { ...params.preset.network },
+      device: { ...params.preset.device },
+      fieldProvenance: {
+        network: {
+          downloadKbps: { ...params.preset.provenance.network.downloadKbps },
+          uploadKbps: { ...params.preset.provenance.network.uploadKbps },
+          rttMs: { ...params.preset.provenance.network.rttMs },
+          jitterMs: { ...params.preset.provenance.network.jitterMs },
+          packetLossPct: { ...params.preset.provenance.network.packetLossPct },
+        },
+        device: {
+          cpuSlowdown: { ...params.preset.provenance.device.cpuSlowdown },
+          memoryMb: { ...params.preset.provenance.device.memoryMb },
+          cpus: { ...params.preset.provenance.device.cpus },
+        },
+      },
     },
     shapingMethod: params.shapingMethod,
     shapingFallbackReason: params.shapingFallbackReason,

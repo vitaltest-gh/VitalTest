@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright";
-import { loadPreset } from "@vitaltest/presets";
+import { isPresetVerified, loadPresetWithMeta } from "@vitaltest/presets";
 import { runCpuBenchmark } from "./benchmark.js";
 import { readCgroupLimits } from "./cgroup.js";
 import { countLcpIdentityChanges } from "./collect/lcpBreakdown.js";
@@ -56,7 +56,7 @@ import {
 import { computeResourceDiffFromHarFiles } from "./resourceDiff.js";
 import {
   isOomSuspectedError,
-  loadPresetFile,
+  loadPresetFileWithMeta,
   NETWORK_IDLE_MS,
   SETTLE_TIMEOUT_MS,
 } from "./run.js";
@@ -212,9 +212,12 @@ export async function compareVitaltest(
     ? "custom"
     : "builtin";
   const presetPath: string | null = options.presetFile ?? null;
-  const preset = options.presetFile
-    ? loadPresetFile(options.presetFile)
-    : loadPreset(options.presetName!);
+  const loadedPreset = options.presetFile
+    ? loadPresetFileWithMeta(options.presetFile)
+    : loadPresetWithMeta(options.presetName!);
+  const preset = loadedPreset.preset;
+  const presetVerified = loadedPreset.verified;
+  const presetWarnings = loadedPreset.warnings;
   const lossRegime = getLossRegime(preset.network.packetLossPct);
 
   const outDir = resolve(options.outDir);
@@ -1122,9 +1125,10 @@ export async function compareVitaltest(
       `Replaced invalid passes due to CPU throttle verification/crash (base retries=${sideState.base.retryCount}, head retries=${sideState.head.retryCount}).`
     );
   }
-  if (!preset.provenance.verified) {
+  warnings.push(...presetWarnings);
+  if (!presetVerified || !isPresetVerified(preset)) {
     warnings.push(
-      `Preset "${preset.name}" uses unverified placeholder values (provenance.verified=false).`
+      `Preset "${preset.name}" is not fully verified (one or more network fields are assumptions).`
     );
   }
   if (shapingFallbackReason) {
@@ -1146,6 +1150,7 @@ export async function compareVitaltest(
     preset,
     presetOrigin,
     presetPath,
+    presetSourceSchemaVersion: loadedPreset.sourceSchemaVersion,
     shapingMethod: recordedShapingMethod,
     shapingFallbackReason,
     appliedLimits,

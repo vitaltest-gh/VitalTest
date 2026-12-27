@@ -1,7 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright";
-import { loadPreset, PresetSchema, type Preset } from "@vitaltest/presets";
+import {
+  isPresetVerified,
+  loadPresetWithMeta,
+  parsePreset,
+  type ParsedPresetResult,
+  type Preset,
+} from "@vitaltest/presets";
 import {
   aggregateMetric,
   UNSTABLE_CV_THRESHOLD,
@@ -85,7 +91,7 @@ export interface RunOptions {
   allowHostShaping?: boolean;
 }
 
-export function loadPresetFile(filePath: string): Preset {
+export function loadPresetFileWithMeta(filePath: string): ParsedPresetResult {
   let content: string;
   try {
     content = readFileSync(filePath, "utf8");
@@ -102,15 +108,25 @@ export function loadPresetFile(filePath: string): Preset {
     throw new Error(`Invalid JSON in preset file "${filePath}": ${message}`);
   }
 
-  const result = PresetSchema.safeParse(parsedJson);
-  if (!result.success) {
-    const issues = result.error.issues
-      .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
-      .join("; ");
-    throw new Error(`Invalid preset file "${filePath}": ${issues}`);
+  try {
+    return parsePreset(parsedJson);
+  } catch (error) {
+    if (error && typeof error === "object" && "issues" in error && Array.isArray(error.issues)) {
+      const issues = error.issues
+        .map((issue: { path?: Array<string | number>; message?: string }) =>
+          `${issue.path?.join(".") || "(root)"}: ${issue.message ?? "invalid"}`
+        )
+        .join("; ");
+      throw new Error(`Invalid preset file "${filePath}": ${issues}`);
+    }
+    throw new Error(
+      `Invalid preset file "${filePath}": ${error instanceof Error ? error.message : String(error)}`
+    );
   }
+}
 
-  return result.data;
+export function loadPresetFile(filePath: string): Preset {
+  return loadPresetFileWithMeta(filePath).preset;
 }
 
 const OOM_ERROR_RE =
@@ -137,9 +153,12 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
     ? "custom"
     : "builtin";
   const presetPath: string | null = options.presetFile ?? null;
-  const preset = options.presetFile
-    ? loadPresetFile(options.presetFile)
-    : loadPreset(options.presetName!);
+  const loadedPreset = options.presetFile
+    ? loadPresetFileWithMeta(options.presetFile)
+    : loadPresetWithMeta(options.presetName!);
+  const preset = loadedPreset.preset;
+  const presetVerified = loadedPreset.verified;
+  const presetWarnings = loadedPreset.warnings;
   const outDir = resolve(options.outDir);
   mkdirSync(outDir, { recursive: true });
 
@@ -746,9 +765,10 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
       `LCP element identity changed across passes (${lcpIdChanges.distinctCount} distinct elements, ${lcpIdChanges.changedPasses} pass(es) differed): ${lcpIdChanges.identities.join(" | ")}`
     );
   }
-  if (!preset.provenance.verified) {
+  warnings.push(...presetWarnings);
+  if (!presetVerified || !isPresetVerified(preset)) {
     warnings.push(
-      `Preset "${preset.name}" uses unverified placeholder values (provenance.verified=false).`
+      `Preset "${preset.name}" is not fully verified (one or more network fields are assumptions).`
     );
   }
   if (shapingFallbackReason) {
@@ -780,6 +800,7 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
     preset,
     presetOrigin,
     presetPath,
+    presetSourceSchemaVersion: loadedPreset.sourceSchemaVersion,
     shapingMethod: recordedShapingMethod,
     shapingFallbackReason,
     appliedLimits,

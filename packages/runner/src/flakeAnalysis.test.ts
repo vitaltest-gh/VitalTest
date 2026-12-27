@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { PresetSchema } from "@vitaltest/presets";
+import { parsePreset } from "@vitaltest/presets";
 import { describe, expect, it } from "vitest";
 import {
   analyzeConditionRuns,
@@ -60,11 +60,12 @@ describe("flakeAnalysis pure helpers", () => {
     ]);
     for (const file of files) {
       const raw = JSON.parse(readFileSync(join(dir, file), "utf8")) as unknown;
-      const parsed = PresetSchema.parse(raw);
-      expect(parsed.provenance.verified).toBe(false);
-      expect(parsed.network.downloadKbps).toBe(4087);
-      expect(parsed.network.uploadKbps).toBe(802);
-      expect(parsed.device).toEqual({ cpuSlowdown: 4, memoryMb: 2048, cpus: 2 });
+      const parsed = parsePreset(raw);
+      expect(parsed.sourceSchemaVersion).toBe(1);
+      expect(parsed.verified).toBe(false);
+      expect(parsed.preset.network.downloadKbps).toBe(4087);
+      expect(parsed.preset.network.uploadKbps).toBe(802);
+      expect(parsed.preset.device).toEqual({ cpuSlowdown: 4, memoryMb: 2048, cpus: 2 });
     }
   });
 

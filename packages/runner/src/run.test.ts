@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { RunCliOptionsSchema } from "./cliOptions.js";
 import { buildEnvironmentBlock } from "./env.js";
-import { isOomSuspectedError, loadPresetFile } from "./run.js";
+import { isOomSuspectedError, loadPresetFile, loadPresetFileWithMeta } from "./run.js";
 
 describe("isOomSuspectedError", () => {
   it("flags crashed pages and OOM-like errors", () => {
@@ -39,7 +39,8 @@ describe("loadPresetFile and --preset-file validation", () => {
       "../../../fixtures/presets/calibration-latency-only.json"
     );
 
-    const rate = loadPresetFile(ratePath);
+    const rateLoaded = loadPresetFileWithMeta(ratePath);
+    const rate = rateLoaded.preset;
     expect(rate.name).toBe("calibration-rate-only");
     expect(rate.network).toEqual({
       downloadKbps: 2500,
@@ -53,10 +54,14 @@ describe("loadPresetFile and --preset-file validation", () => {
       memoryMb: 2048,
       cpus: 2,
     });
-    expect(rate.provenance.verified).toBe(false);
-    expect(rate.provenance.notes).toBe("calibration only");
+    expect(rateLoaded.sourceSchemaVersion).toBe(1);
+    expect(rateLoaded.verified).toBe(false);
+    expect(rateLoaded.warnings.length).toBeGreaterThan(0);
+    expect(rate.provenance.network.downloadKbps.basis).toBe("assumption");
+    expect(rate.provenance.network.downloadKbps.notes).toContain("calibration only");
 
-    const lat = loadPresetFile(latPath);
+    const latLoaded = loadPresetFileWithMeta(latPath);
+    const lat = latLoaded.preset;
     expect(lat.name).toBe("calibration-latency-only");
     expect(lat.network).toEqual({
       downloadKbps: 50000,
@@ -70,8 +75,10 @@ describe("loadPresetFile and --preset-file validation", () => {
       memoryMb: 2048,
       cpus: 2,
     });
-    expect(lat.provenance.verified).toBe(false);
-    expect(lat.provenance.notes).toBe("calibration only");
+    expect(latLoaded.sourceSchemaVersion).toBe(1);
+    expect(latLoaded.verified).toBe(false);
+    expect(lat.provenance.network.downloadKbps.basis).toBe("assumption");
+    expect(lat.provenance.network.downloadKbps.notes).toContain("calibration only");
   });
 
   it("rejects missing, invalid JSON, and schema-invalid preset files", () => {
@@ -105,7 +112,7 @@ describe("loadPresetFile and --preset-file validation", () => {
     };
 
     expect(
-      RunCliOptionsSchema.safeParse({ ...base, preset: "tier3-patchy-4g" }).success
+      RunCliOptionsSchema.safeParse({ ...base, preset: "india-4g-p20" }).success
     ).toBe(true);
     expect(
       RunCliOptionsSchema.safeParse({
@@ -117,7 +124,7 @@ describe("loadPresetFile and --preset-file validation", () => {
     expect(
       RunCliOptionsSchema.safeParse({
         ...base,
-        preset: "tier3-patchy-4g",
+        preset: "india-4g-p20",
         presetFile: "fixtures/presets/calibration-rate-only.json",
       }).success
     ).toBe(false);

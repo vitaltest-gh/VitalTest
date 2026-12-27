@@ -126,14 +126,53 @@ export const ShapingProbeSchema = z.strictObject({
   warnings: z.array(z.string()),
 });
 
+const FieldProvenanceSchema = z.strictObject({
+  basis: z.enum(["data", "assumption"]),
+  source: z.string(),
+  notes: z.string(),
+});
+
+const PresetProvenanceV2Schema = z.strictObject({
+  network: z.strictObject({
+    downloadKbps: FieldProvenanceSchema,
+    uploadKbps: FieldProvenanceSchema,
+    rttMs: FieldProvenanceSchema,
+    jitterMs: FieldProvenanceSchema,
+    packetLossPct: FieldProvenanceSchema,
+  }),
+  device: z.strictObject({
+    cpuSlowdown: FieldProvenanceSchema,
+    memoryMb: FieldProvenanceSchema,
+    cpus: FieldProvenanceSchema,
+  }),
+});
+
 export const EnvironmentSchema = z.strictObject({
   preset: z.strictObject({
     name: z.string(),
     schemaVersion: z.number().int().min(1),
+    sourceSchemaVersion: z.union([z.literal(1), z.literal(2)]).optional(),
     verified: z.boolean(),
     source: z.string(),
     origin: z.enum(["builtin", "custom"]),
     path: z.string().nullable(),
+    network: z
+      .strictObject({
+        downloadKbps: z.number(),
+        uploadKbps: z.number(),
+        rttMs: z.number(),
+        jitterMs: z.number(),
+        packetLossPct: z.number(),
+      })
+      .optional(),
+    device: z
+      .strictObject({
+        cpuSlowdown: z.number(),
+        memoryMb: z.number(),
+        cpus: z.number(),
+      })
+      .optional(),
+    fieldProvenance: PresetProvenanceV2Schema.optional(),
   }),
   shapingMethod: ShapingMethodSchema,
   shapingFallbackReason: z.string().nullable(),

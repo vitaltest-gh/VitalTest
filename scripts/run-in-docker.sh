@@ -5,7 +5,7 @@ set -euo pipefail
 # Always uses --init and --ipc=host for Chromium stability.
 #
 # Usage:
-#   ./scripts/run-in-docker.sh --preset tier3-patchy-4g [options]
+#   ./scripts/run-in-docker.sh --preset india-4g-p20 [options]
 #
 # Options:
 #   --preset <name>       Preset name from @vitaltest/presets (mutually exclusive with --preset-file)

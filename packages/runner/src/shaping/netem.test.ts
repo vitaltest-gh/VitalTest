@@ -55,11 +55,11 @@ describe("netem helpers", () => {
   });
 
   it("builds netem args with half RTT delay, half jitter, one-way loss, and directional rates", () => {
-    const preset = loadPreset("tier3-patchy-4g");
+    const preset = loadPreset("india-4g-p20-lossy");
     const plan = buildNetemPlan(preset, "eth0", "ifb0");
 
-    expect(plan.oneWayDelayMs).toBe(125);
-    expect(plan.oneWayJitterMs).toBe(40);
+    expect(plan.oneWayDelayMs).toBe(75);
+    expect(plan.oneWayJitterMs).toBe(15);
     expect(plan.ingressNetemArgs).toEqual([
       "qdisc",
       "add",
@@ -70,12 +70,12 @@ describe("netem helpers", () => {
       "1:0",
       "netem",
       "delay",
-      "125ms",
-      "40ms",
+      "75ms",
+      "15ms",
       "loss",
       `${plan.oneWayLossPct}%`,
       "rate",
-      "2500kbit",
+      "4087kbit",
     ]);
     expect(plan.egressNetemArgs).toEqual([
       "qdisc",
@@ -87,19 +87,19 @@ describe("netem helpers", () => {
       "1:0",
       "netem",
       "delay",
-      "125ms",
-      "40ms",
+      "75ms",
+      "15ms",
       "loss",
       `${plan.oneWayLossPct}%`,
       "rate",
-      "800kbit",
+      "802kbit",
     ]);
     expect(plan.warnings).toEqual([]);
   });
 
   it("warns when jitterMs > 0 and rttMs === 0", () => {
     const preset = {
-      ...loadPreset("tier3-patchy-4g"),
+      ...loadPreset("india-4g-p20"),
       network: {
         downloadKbps: 2000,
         uploadKbps: 1000,
