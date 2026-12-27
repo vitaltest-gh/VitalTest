@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: <owner>/VitalTest/apps/action@<vitaltest-commit-sha>
+      - uses: vitaltest-gh/VitalTest/apps/action@<vitaltest-commit-sha>
         with:
           base-url: https://prod.example.com/
           head-url: https://preview.example.com/
@@ -35,7 +35,7 @@ For static sites, check out base and head into separate folders and pass `base-d
 Built-in presets use schema v2 with **per-field provenance** (`basis: "data" | "assumption"`). Bandwidth figures in `india-4g-p10`, `india-4g-p20`, and `india-4g-p50` are rounded integers from [`pipelines/trai/output/summary.json`](./pipelines/trai/output/summary.json) (TRAI MySpeed, Feb–Mar 2025, 8 non-metro circles × 3 operators, cleaned pooled percentiles, GODL). RTT, jitter, packet loss, and device limits are **assumptions** because legacy TRAI MySpeed CSV exports do not publish them.
 
 | Preset | Download / Upload | RTT | Jitter / Loss | CPU / Limits | Data vs assumption | Regime |
-|---|---|---:|---|---|---|
+|---|---|---:|---|---|---|---|
 | `india-4g-p20` (**default**) | `4087 / 802 kbps` | `150 ms` | `0 ms / 0%` | `4x` / `2048 MB`, `2` CPUs | DL/UL: **data** (TRAI P20); RTT, jitter, loss, device: **assumption** | Verdict-capable |
 | `india-4g-p10` | `1850 / 323 kbps` | `150 ms` | `0 ms / 0%` | `4x` / `2048 MB`, `2` CPUs | DL/UL: **data** (TRAI P10); RTT, jitter, loss, device: **assumption** | Verdict-capable |
 | `india-4g-p50` | `12790 / 3671 kbps` | `150 ms` | `0 ms / 0%` | `4x` / `2048 MB`, `2` CPUs | DL/UL: **data** (TRAI P50); RTT, jitter, loss, device: **assumption** | Verdict-capable |
@@ -83,10 +83,10 @@ Any field marked `"basis": "data"` must provide a non-empty `source`. A preset i
 
 Captured verbatim from a real Docker + `tc netem` static-mode run (`apps/action/fixtures/static-hero-regression.md`):
 
-````markdown
-<!-- vitaltest-pr-report -->
+<details open>
+<summary><strong>Rendered PR comment preview</strong></summary>
 
-## VitalTest: Possible regression: Transferred bytes +251.4 KB (+310.8%), LCP +576.0 ms (+52.1%)
+### VitalTest: Possible regression: Transferred bytes +251.4 KB (+310.8%), LCP +576.0 ms (+52.1%)
 
 **Run:** base static build of [`38af117`](https://github.com/org/demo/commit/38af117000000000000000000000000000000000) · head static build of [`abcdef0`](https://github.com/org/demo/commit/abcdef0000000000000000000000000000000000) · flow `page load` · preset `c1-rate-latency` · [workflow run](https://github.com/org/demo/actions/runs/12345) · 2026-12-26 19:16:49 UTC
 
@@ -99,7 +99,7 @@ Advisory only — this report does not block merging.
 | TBT (lab) | 0.0 ms | 0.0 ms | +0.0 ms | +0.0% | No significant change | >10% and >50 ms | 1.0000 | 0.0–0.0 ms | 0.0–0.0 ms |
 | Transferred bytes | 80.9 KB | 332.3 KB | +251.4 KB | +310.8% | Possible regression | >5% and >5 KB | 0.0022 | 80.9–80.9 KB | 332.3–332.3 KB |
 
-### Where the LCP change comes from
+#### Where the LCP change comes from
 
 **Resource load duration** (+555.0 ms: 569.1 ms → 1124.2 ms) was the largest contributor among the LCP sub-parts.
 
@@ -184,10 +184,12 @@ _Grouped by method + path; the page's own origin is treated as the same site on 
 </details>
 
 ---
+
 **Assumptions & limits:** preset `c1-rate-latency` (origin: `custom`) · limits: `2048 MB` RAM, `2` CPUs · target: `4087 kbps` down, `150 ms` RTT.
 The network numbers in this preset are assumptions or placeholders, not values measured from public data.
 Does **not** emulate real Android device thermal throttling or OEM memory killers; CPU slowdown is a multiplier on the runner CPU, so CPU-bound timings vary with host speed. TBT (lab) and scripted click-to-paint are lab proxies for INP, not INP itself.
-````
+
+</details>
 
 ## Action inputs
 
