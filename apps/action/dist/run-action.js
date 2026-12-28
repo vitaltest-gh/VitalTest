@@ -44815,7 +44815,8 @@ function rewriteFlowForTarget(rawFlowJson, targetOrigin) {
       const stepUrl = new URL(step.url);
       if (originalOrigin && stepUrl.origin === originalOrigin) {
         stepUrl.protocol = target.protocol;
-        stepUrl.host = target.host;
+        stepUrl.hostname = target.hostname;
+        stepUrl.port = target.port;
         return { ...step, url: stepUrl.toString() };
       }
     }

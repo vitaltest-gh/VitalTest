@@ -498,10 +498,28 @@ describe("runActionOrchestrator (mock process runner)", () => {
         { type: "goto", url: "https://third-party.example/other" },
       ],
     });
-    const rewritten = JSON.parse(rewriteFlowForTarget(raw, "http://head:8080")) as {
+    const staticRewritten = JSON.parse(rewriteFlowForTarget(raw, "http://head:8080")) as {
       steps: Array<{ type: string; url?: string }>;
     };
-    expect(rewritten.steps[0]!.url).toBe("http://head:8080/shop?a=1");
-    expect(rewritten.steps[2]!.url).toBe("https://third-party.example/other");
+    expect(staticRewritten.steps[0]!.url).toBe("http://head:8080/shop?a=1");
+    expect(staticRewritten.steps[2]!.url).toBe("https://third-party.example/other");
+
+    const httpsDefaultPort = JSON.parse(rewriteFlowForTarget(raw, "https://preview.example")) as {
+      steps: Array<{ type: string; url?: string }>;
+    };
+    expect(httpsDefaultPort.steps[0]!.url).toBe("https://preview.example/shop?a=1");
+    expect(httpsDefaultPort.steps[2]!.url).toBe("https://third-party.example/other");
+
+    const httpDefaultPort = JSON.parse(rewriteFlowForTarget(raw, "http://preview.example")) as {
+      steps: Array<{ type: string; url?: string }>;
+    };
+    expect(httpDefaultPort.steps[0]!.url).toBe("http://preview.example/shop?a=1");
+    expect(httpDefaultPort.steps[2]!.url).toBe("https://third-party.example/other");
+
+    const explicitPort = JSON.parse(rewriteFlowForTarget(raw, "https://preview.example:8443")) as {
+      steps: Array<{ type: string; url?: string }>;
+    };
+    expect(explicitPort.steps[0]!.url).toBe("https://preview.example:8443/shop?a=1");
+    expect(explicitPort.steps[2]!.url).toBe("https://third-party.example/other");
   });
 });

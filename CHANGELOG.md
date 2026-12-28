@@ -2,6 +2,12 @@
 
 All notable changes to VitalTest are documented in this file.
 
+## 0.2.1 (unreleased)
+
+### Fixed
+
+- **URL mode flow rewriting:** cleared the port when rewriting a flow's `goto` URL (`hostname` + `port` instead of `host`), so URL mode no longer inherits `:8080` or another explicit port from a flow's `goto` URL when the target URL uses the default port.
+
 ## 0.2.0 (unreleased)
 
 ### Breaking changes
