@@ -84,7 +84,7 @@ jobs:
           docker compose -f docker/docker-compose.yml up -d --wait fixture
           sed 's|http://localhost:4173|http://fixture:4173|g' fixtures/flows/basic-heavy.json > out/verify/basic-heavy-docker.json
 
-      - name: Run basic-heavy (--shaping none, tier3-patchy-4g)
+      - name: Run basic-heavy (--shaping none, india-4g-p20-lossy)
         id: run_none
         continue-on-error: true
         run: |
@@ -95,7 +95,7 @@ jobs:
             -v "$PWD/out/verify/basic-heavy-docker.json:/tmp/flow.json:ro" \
             -v "$PWD/out/verify/heavy-none:/app/out" \
             vitaltest-runner:1.65.2 \
-            run --flow /tmp/flow.json --preset tier3-patchy-4g \
+            run --flow /tmp/flow.json --preset india-4g-p20-lossy \
             --shaping none --passes 3 --warmup 1 --out /app/out
           RC=$?
           set -e
@@ -103,7 +103,7 @@ jobs:
           echo "heavy-none exit code: $RC"
           exit "$RC"
 
-      - name: Run basic-heavy (--shaping netem, tier3-patchy-4g, run 1)
+      - name: Run basic-heavy (--shaping netem, india-4g-p20-lossy, run 1)
         id: run_netem_1
         if: steps.kernel.outputs.netem_ok == 'true'
         continue-on-error: true
@@ -115,14 +115,14 @@ jobs:
             -v "$PWD/out/verify/basic-heavy-docker.json:/tmp/flow.json:ro" \
             -v "$PWD/out/verify/heavy-netem-1:/app/out" \
             --entrypoint sh vitaltest-runner:1.65.2 -c \
-            'node packages/runner/bin/vitaltest.mjs run --flow /tmp/flow.json --preset tier3-patchy-4g --shaping netem --passes 3 --warmup 1 --out /app/out; RC=$?; echo "=== teardown tc qdisc show ==="; tc qdisc show; exit $RC'
+            'node packages/runner/bin/vitaltest.mjs run --flow /tmp/flow.json --preset india-4g-p20-lossy --shaping netem --passes 3 --warmup 1 --out /app/out; RC=$?; echo "=== teardown tc qdisc show ==="; tc qdisc show; exit $RC'
           RC=$?
           set -e
           echo "rc=$RC" >> "$GITHUB_OUTPUT"
           echo "heavy-netem-1 exit code: $RC"
           exit "$RC"
 
-      - name: Run basic-heavy (--shaping netem, tier3-patchy-4g, run 2)
+      - name: Run basic-heavy (--shaping netem, india-4g-p20-lossy, run 2)
         id: run_netem_2
         if: steps.kernel.outputs.netem_ok == 'true'
         continue-on-error: true
@@ -134,14 +134,14 @@ jobs:
             -v "$PWD/out/verify/basic-heavy-docker.json:/tmp/flow.json:ro" \
             -v "$PWD/out/verify/heavy-netem-2:/app/out" \
             --entrypoint sh vitaltest-runner:1.65.2 -c \
-            'node packages/runner/bin/vitaltest.mjs run --flow /tmp/flow.json --preset tier3-patchy-4g --shaping netem --passes 3 --warmup 1 --out /app/out; RC=$?; echo "=== teardown tc qdisc show ==="; tc qdisc show; exit $RC'
+            'node packages/runner/bin/vitaltest.mjs run --flow /tmp/flow.json --preset india-4g-p20-lossy --shaping netem --passes 3 --warmup 1 --out /app/out; RC=$?; echo "=== teardown tc qdisc show ==="; tc qdisc show; exit $RC'
           RC=$?
           set -e
           echo "rc=$RC" >> "$GITHUB_OUTPUT"
           echo "heavy-netem-2 exit code: $RC"
           exit "$RC"
 
-      - name: Run basic-heavy (--shaping netem, tier3-patchy-4g, run 3)
+      - name: Run basic-heavy (--shaping netem, india-4g-p20-lossy, run 3)
         id: run_netem_3
         if: steps.kernel.outputs.netem_ok == 'true'
         continue-on-error: true
@@ -153,7 +153,7 @@ jobs:
             -v "$PWD/out/verify/basic-heavy-docker.json:/tmp/flow.json:ro" \
             -v "$PWD/out/verify/heavy-netem-3:/app/out" \
             --entrypoint sh vitaltest-runner:1.65.2 -c \
-            'node packages/runner/bin/vitaltest.mjs run --flow /tmp/flow.json --preset tier3-patchy-4g --shaping netem --passes 3 --warmup 1 --out /app/out; RC=$?; echo "=== teardown tc qdisc show ==="; tc qdisc show; exit $RC'
+            'node packages/runner/bin/vitaltest.mjs run --flow /tmp/flow.json --preset india-4g-p20-lossy --shaping netem --passes 3 --warmup 1 --out /app/out; RC=$?; echo "=== teardown tc qdisc show ==="; tc qdisc show; exit $RC'
           RC=$?
           set -e
           echo "rc=$RC" >> "$GITHUB_OUTPUT"

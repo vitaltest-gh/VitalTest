@@ -1,11 +1,13 @@
 # Pinned Node 24 LTS stage (released 2026-12-09) to match .nvmrc;
 # Debian Bookworm glibc (2.36) is compatible with Ubuntu Noble glibc (2.39).
-FROM node:24.24.0-bookworm-slim AS node24
+# Index digest verified via `docker buildx imagetools inspect` (linux/amd64: sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0).
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS node24
 
 # Exact base tag matching packages/runner/package.json playwright@1.65.2.
 # Verified tag exists on mcr.microsoft.com/v2/playwright/tags/list.
 # Upstream v1.65.2 Dockerfile.noble ships Node 26; override it with Node 24.24.0.
-FROM mcr.microsoft.com/playwright:v1.65.2-noble
+# Index digest verified via `docker buildx imagetools inspect` (linux/amd64: sha256:3f936b2fe433744e8e63bb238a2659b9eb1fdd201d7aa65e4c43f2a84726f97c).
+FROM mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
 
 COPY --from=node24 /usr/local/bin/node /usr/local/bin/node
 COPY --from=node24 /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
