@@ -144,6 +144,8 @@ program
   .option("--base-ref <ref>", "Optional base git commit SHA or ref to record in compare.json")
   .option("--head-ref <ref>", "Optional head git commit SHA or ref to record in compare.json")
   .option("--run-url <url>", "Optional CI workflow run URL to record in compare.json")
+  .option("--block-pattern <glob>", "URL glob pattern to block on both sides (repeatable)", (val: string, prev: string[] = []) => [...prev, val], [])
+  .option("--no-block-defaults", "Disable built-in preview-platform request blocking patterns")
   .action(async (rawOptions: Record<string, unknown>) => {
     const parsed = CompareCliOptionsSchema.safeParse(rawOptions);
     if (!parsed.success) {
@@ -173,6 +175,8 @@ program
         baseRef: opts.baseRef,
         headRef: opts.headRef,
         runUrl: opts.runUrl,
+        blockPatterns: opts.blockPattern,
+        blockDefaults: opts.blockDefaults ?? true,
       });
       const wallTimeSec = ((Date.now() - startMs) / 1000).toFixed(1);
 

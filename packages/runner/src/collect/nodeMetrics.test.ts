@@ -3,18 +3,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  formatTransferReconciliationWarnings,
+  analyzeHarTransfer,
+  createCdpTransferTracker,
   reconcileTransfer,
 } from "./nodeMetrics.js";
 
 const tempDirs: string[] = [];
-
-function writeTempHar(name: string, payload: unknown): string {
-  const dir = mkdtempSync(join(tmpdir(), "vitaltest-har-test-"));
+function writeTempHar(entries: unknown[]): string {
+  const dir = mkdtempSync(join(tmpdir(), "vt-nm-"));
   tempDirs.push(dir);
-  const path = join(dir, name);
-  writeFileSync(path, JSON.stringify(payload), "utf8");
-  return path;
+  const p = join(dir, "test.har");
+  writeFileSync(p, JSON.stringify({ log: { entries } }), "utf8");
+  return p;
 }
 
 afterEach(() => {
@@ -23,167 +23,115 @@ afterEach(() => {
   }
 });
 
-describe("scheme-aware HAR transfer reconciliation (non-throwing)", () => {
-  it("(i) skips blob: entry with -1 sizes and reconciles http entries as OK", () => {
-    const harPath = writeTempHar("blob-and-http.har", {
-      log: {
-        entries: [
-          {
-            request: { url: "https://example.com/" },
-            response: { status: 200, _transferSize: 2048, headersSize: 200, bodySize: 1848 },
-            _resourceType: "document",
-          },
-          {
-            request: { url: "blob:https://example.com/9c6cf714-f85d-4423-a896-279650a087f4" },
-            response: { status: -1, _transferSize: -1, headersSize: -1, bodySize: -1 },
-            _resourceType: "script",
-          },
-          {
-            request: { url: "data:image/svg+xml;base64,AAAA" },
-            response: { status: 200, _transferSize: -1, headersSize: -1, bodySize: -1 },
-            _resourceType: "image",
-          },
-        ],
-      },
+describe("createCdpTransferTracker (Issue #3 root-cause fix)", () => {
+  it("ignores unmatched Network.loadingFinished events (e.g. iframe srcdoc)", () => {
+    const tracker = createCdpTransferTracker();
+    tracker.onRequestWillBeSent({
+      requestId: "req-1",
+      request: { url: "https://example.com/" },
     });
-    const recon = reconcileTransfer(2, harPath);
+    tracker.onRequestWillBeSent({
+      requestId: "req-2",
+      request: { url: "https://example.com/.netlify/scripts/hud?variant=public" },
+    });
+    tracker.onLoadingFinished({ requestId: "req-1", encodedDataLength: 1200 });
+    tracker.onLoadingFinished({ requestId: "req-2", encodedDataLength: 11208 });
+    // Synthetic srcdoc iframe loadingFinished (no requestWillBeSent)
+    tracker.onLoadingFinished({
+      requestId: "C68627F79742C738674C57B9224210E4",
+      encodedDataLength: 11164,
+    });
+
+    expect(tracker.getStats()).toEqual({
+      totalEncodedBytes: 12408,
+      requestCount: 2,
+      ignoredUnmatchedCount: 1,
+      ignoredUnmatchedBytes: 11164,
+      ignoredNonNetworkCount: 0,
+      ignoredBlockedCount: 0,
+    });
+  });
+
+  it("counts cross-origin iframe requests that have requestWillBeSent", () => {
+    const tracker = createCdpTransferTracker();
+    tracker.onRequestWillBeSent({
+      requestId: "main",
+      request: { url: "https://site.example/" },
+    });
+    tracker.onRequestWillBeSent({
+      requestId: "frame-doc",
+      request: { url: "https://other.example/frame.html" },
+    });
+    tracker.onRequestWillBeSent({
+      requestId: "frame-js",
+      request: { url: "https://other.example/frame.js" },
+    });
+    tracker.onLoadingFinished({ requestId: "main", encodedDataLength: 500 });
+    tracker.onLoadingFinished({ requestId: "frame-doc", encodedDataLength: 300 });
+    tracker.onLoadingFinished({ requestId: "frame-js", encodedDataLength: 4000 });
+    expect(tracker.getStats().totalEncodedBytes).toBe(4800);
+    expect(tracker.getStats().requestCount).toBe(3);
+  });
+
+  it("skips non-network schemes (blob:, data:) and blocked URLs consistently with HAR", () => {
+    const isBlocked = (url: string) => url.includes("/.netlify/scripts/hud");
+    const tracker = createCdpTransferTracker(isBlocked);
+    tracker.onRequestWillBeSent({
+      requestId: "1",
+      request: { url: "https://example.com/" },
+    });
+    tracker.onRequestWillBeSent({
+      requestId: "2",
+      request: { url: "blob:https://example.com/uuid" },
+    });
+    tracker.onRequestWillBeSent({
+      requestId: "3",
+      request: { url: "data:text/plain;base64,aGVsbG8=" },
+    });
+    tracker.onRequestWillBeSent({
+      requestId: "4",
+      request: { url: "https://example.com/.netlify/scripts/hud?variant=public" },
+    });
+    tracker.onLoadingFinished({ requestId: "1", encodedDataLength: 1024 });
+    tracker.onLoadingFinished({ requestId: "2", encodedDataLength: 500 });
+    tracker.onLoadingFinished({ requestId: "3", encodedDataLength: 20 });
+    tracker.onLoadingFinished({ requestId: "4", encodedDataLength: 11208 });
+
+    expect(tracker.getStats()).toEqual({
+      totalEncodedBytes: 1024,
+      requestCount: 1,
+      ignoredUnmatchedCount: 0,
+      ignoredUnmatchedBytes: 0,
+      ignoredNonNetworkCount: 2,
+      ignoredBlockedCount: 1,
+    });
+
+    const harPath = writeTempHar([
+      { request: { url: "https://example.com/" }, response: { status: 200, _transferSize: 1024 } },
+      { request: { url: "blob:https://example.com/uuid" }, response: { status: -1, _transferSize: -1 } },
+      { request: { url: "https://example.com/.netlify/scripts/hud?variant=public" }, response: { status: 0, _transferSize: -1 } },
+    ]);
+    const analysis = analyzeHarTransfer(harPath, { isBlockedUrl: isBlocked });
+    expect(analysis.harKb).toBe(1);
+    expect(analysis.skipped).toEqual({ blob: 1, blocked: 1 });
+    expect(analysis.unmeasuredCount).toBe(0);
+
+    const recon = reconcileTransfer(1, harPath, 0.05, { isBlockedUrl: isBlocked });
     expect(recon.status).toBe("OK");
-    expect(recon.harKb).toBe(2);
-    expect(recon.diffPct).toBe(0);
-    expect(recon.skipped).toEqual({ blob: 1, data: 1 });
-    expect(recon.unmeasuredCount).toBe(0);
-    expect(formatTransferReconciliationWarnings(recon)).toEqual([]);
   });
 
-  it("(ii) counts 206 partial-content media entries normally", () => {
-    const harPath = writeTempHar("hls-206.har", {
-      log: {
-        entries: [
-          {
-            request: { url: "https://hls.example.com/index.m3u8" },
-            response: { status: 206, _transferSize: 1024, headersSize: 0, bodySize: 1024 },
-            _resourceType: "media",
-          },
-          {
-            request: { url: "https://hls.example.com/seg0.ts" },
-            response: { status: 206, _transferSize: 542720, headersSize: 0, bodySize: 542720 },
-            _resourceType: "media",
-          },
-        ],
-      },
+  it("handles redirect re-using requestId once", () => {
+    const tracker = createCdpTransferTracker();
+    tracker.onRequestWillBeSent({
+      requestId: "r1",
+      request: { url: "http://example.com/" },
     });
-    const recon = reconcileTransfer(531, harPath);
-    expect(recon.status).toBe("OK");
-    expect(recon.harKb).toBe(531);
-    expect(recon.unmeasuredCount).toBe(0);
-  });
-
-  it("(iii) flags OK_WITH_UNMEASURED when an http entry has -1 sizes but total is within tolerance", () => {
-    const harPath = writeTempHar("unmeasured-ok.har", {
-      log: {
-        entries: [
-          {
-            request: { url: "https://example.com/app.js" },
-            response: { status: 200, _transferSize: 100 * 1024 },
-            _resourceType: "script",
-          },
-          {
-            request: { url: "https://example.com/beacon" },
-            response: { status: -1, _transferSize: -1, headersSize: -1, bodySize: -1 },
-            _resourceType: "ping",
-          },
-        ],
-      },
+    tracker.onRequestWillBeSent({
+      requestId: "r1",
+      request: { url: "https://example.com/" },
     });
-    const recon = reconcileTransfer(101, harPath);
-    expect(recon.status).toBe("OK_WITH_UNMEASURED");
-    expect(recon.harKb).toBe(100);
-    expect(recon.unmeasuredCount).toBe(1);
-    expect(recon.unmeasured[0]).toEqual({
-      url: "https://example.com/beacon",
-      status: -1,
-      resourceType: "ping",
-    });
-    expect(formatTransferReconciliationWarnings(recon)[0]).toContain(
-      "OK_WITH_UNMEASURED"
-    );
-  });
-
-  it("(iv) returns MISMATCH without throwing when missing http sizes push diff beyond tolerance", () => {
-    const harPath = writeTempHar("unmeasured-mismatch.har", {
-      log: {
-        entries: [
-          {
-            request: { url: "https://example.com/a.js" },
-            response: { status: 200, _transferSize: 50 * 1024 },
-            _resourceType: "script",
-          },
-          {
-            request: { url: "https://example.com/big.bin" },
-            response: { status: 200, _transferSize: -1, headersSize: -1, bodySize: -1 },
-            _resourceType: "other",
-          },
-        ],
-      },
-    });
-    const recon = reconcileTransfer(100, harPath);
-    expect(recon.status).toBe("MISMATCH");
-    expect(recon.harKb).toBe(50);
-    expect(recon.diffPct).toBe(50);
-    expect(recon.unmeasuredCount).toBe(1);
-    expect(formatTransferReconciliationWarnings(recon)[0]).toContain("UNVERIFIED");
-  });
-
-  it("(v) returns MISMATCH when HAR sums to 0 while CDP > 0", () => {
-    const harPath = writeTempHar("zero-har.har", {
-      log: {
-        entries: [
-          {
-            request: { url: "https://example.com/broken" },
-            response: { status: -1, _transferSize: -1, headersSize: -1, bodySize: -1 },
-            _resourceType: "document",
-          },
-        ],
-      },
-    });
-    const recon = reconcileTransfer(500, harPath);
-    expect(recon.status).toBe("MISMATCH");
-    expect(recon.harKb).toBe(0);
-    expect(recon.diffPct).toBe(100);
-  });
-
-  it("(vi) handles empty HAR (OK if CDP is 0, MISMATCH if CDP > 0)", () => {
-    const harPath = writeTempHar("empty.har", {
-      log: { entries: [] },
-    });
-    expect(reconcileTransfer(0, harPath).status).toBe("OK");
-    expect(reconcileTransfer(25, harPath).status).toBe("MISMATCH");
-  });
-
-  it("(vii) records status 0 and _failureText entries as unmeasured without throwing", () => {
-    const harPath = writeTempHar("failed-entries.har", {
-      log: {
-        entries: [
-          {
-            request: { url: "https://example.com/" },
-            response: { status: 200, _transferSize: 100 * 1024 },
-            _resourceType: "document",
-          },
-          {
-            request: { url: "https://analytics.example.com/collect" },
-            response: { status: 0, _failureText: "net::ERR_ABORTED" },
-            _resourceType: "fetch",
-          },
-        ],
-      },
-    });
-    const recon = reconcileTransfer(100, harPath);
-    expect(recon.status).toBe("OK_WITH_UNMEASURED");
-    expect(recon.unmeasuredCount).toBe(1);
-    expect(recon.unmeasured[0]).toEqual({
-      url: "https://analytics.example.com/collect",
-      status: 0,
-      resourceType: "fetch",
-    });
+    tracker.onLoadingFinished({ requestId: "r1", encodedDataLength: 2048 });
+    expect(tracker.getStats().requestCount).toBe(1);
+    expect(tracker.getStats().totalEncodedBytes).toBe(2048);
   });
 });

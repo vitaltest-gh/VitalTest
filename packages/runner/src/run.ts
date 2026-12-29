@@ -15,6 +15,7 @@ import {
   UNSTABLE_MIN_SPREAD_MB,
   UNSTABLE_MIN_SPREAD_MS,
 } from "./aggregate.js";
+import { createBlockMatcher, resolveBlockPatterns } from "./blockRequests.js";
 import { runCpuBenchmark } from "./benchmark.js";
 import { readCgroupLimits } from "./cgroup.js";
 import { countLcpIdentityChanges } from "./collect/lcpBreakdown.js";
@@ -89,6 +90,8 @@ export interface RunOptions {
   outDir: string;
   shaping: "auto" | "cdp" | "none" | "netem";
   allowHostShaping?: boolean;
+  blockPatterns?: string[];
+  blockDefaults?: boolean;
 }
 
 export function loadPresetFileWithMeta(filePath: string): ParsedPresetResult {
@@ -165,6 +168,13 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
   const warmupPasses = options.warmupPasses ?? 1;
   const allowHostShaping = options.allowHostShaping ?? false;
   const appliedLimits = readCgroupLimits();
+  const blockMatcher = createBlockMatcher(
+    resolveBlockPatterns({
+      blockDefaults: options.blockDefaults ?? true,
+      customPatterns: options.blockPatterns,
+    })
+  );
+  const isBlockedUrl = (url: string) => blockMatcher.match(url) !== null;
 
   // Resolve requested shaping mode.
   let effectiveMode: "netem" | "cdp" | "none";
@@ -444,6 +454,15 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
       let inFlightRequests: string[] = [];
 
       try {
+        if (blockMatcher.patterns.length > 0) {
+          await context.route("**/*", async (route) => {
+            if (isBlockedUrl(route.request().url())) {
+              await route.abort("blockedbyclient");
+              return;
+            }
+            await route.continue();
+          });
+        }
         await installInPageCollector(context);
         const page = await context.newPage();
         page.on("crash", () => {
@@ -459,7 +478,8 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
 
         nodeCollector = await startNodeMetricsCollector(
           cdp,
-          HEAP_SAMPLE_INTERVAL_MS
+          HEAP_SAMPLE_INTERVAL_MS,
+          { isBlockedUrl }
         );
 
         const flowMeta = await executeFlowSteps(
@@ -533,7 +553,8 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
         const transferReconciliation = reconcileTransfer(
           nodeMetrics.totalTransferredKb,
           harPath,
-          HAR_RECONCILE_TOLERANCE_RATIO
+          HAR_RECONCILE_TOLERANCE_RATIO,
+          { isBlockedUrl }
         );
         const transferVerified = transferReconciliation.status !== "MISMATCH";
         passWarnings.push(

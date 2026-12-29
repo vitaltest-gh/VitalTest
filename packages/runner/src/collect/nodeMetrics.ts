@@ -7,40 +7,154 @@ import type { CDPSession } from "playwright";
  */
 export const HEAP_SAMPLE_INTERVAL_MS = 100;
 
+export interface CdpTransferTrackerStats {
+  totalEncodedBytes: number;
+  requestCount: number;
+  ignoredUnmatchedCount: number;
+  ignoredUnmatchedBytes: number;
+  ignoredNonNetworkCount: number;
+  ignoredBlockedCount: number;
+}
+
+export interface CdpTransferTracker {
+  onRequestWillBeSent: (event: {
+    requestId?: string;
+    request?: { url?: string };
+  }) => void;
+  onLoadingFinished: (event: {
+    requestId?: string;
+    encodedDataLength?: number;
+  }) => void;
+  getStats: () => CdpTransferTrackerStats;
+}
+
+/**
+ * Pure CDP transfer accounting tracker matching `Network.loadingFinished` events
+ * against prior `Network.requestWillBeSent` events.
+ *
+ * Root cause (VitalTest Issue #3):
+ * Chromium emits a synthetic `Network.loadingFinished` event with a 32-hex loaderId,
+ * NO matching `Network.requestWillBeSent`, and `encodedDataLength = srcdoc.length`
+ * when a script injects an `<iframe srcdoc="...">` (e.g. Netlify's HUD drawer script).
+ * Those bytes are inline HTML already carried by the script/document — not network traffic.
+ * Ignoring unmatched `loadingFinished` events (and non-network schemes / blocked URLs)
+ * aligns CDP transfer totals with Playwright's HAR while keeping `reconcileTransfer()`
+ * as the safety net.
+ */
+export function createCdpTransferTracker(
+  isBlockedUrl?: (url: string) => boolean
+): CdpTransferTracker {
+  const seenUrlByRequestId = new Map<string, string>();
+  let totalEncodedBytes = 0;
+  let requestCount = 0;
+  let ignoredUnmatchedCount = 0;
+  let ignoredUnmatchedBytes = 0;
+  let ignoredNonNetworkCount = 0;
+  let ignoredBlockedCount = 0;
+
+  return {
+    onRequestWillBeSent(event) {
+      if (
+        typeof event.requestId === "string" &&
+        event.requestId.length > 0 &&
+        typeof event.request?.url === "string"
+      ) {
+        seenUrlByRequestId.set(event.requestId, event.request.url);
+      }
+    },
+    onLoadingFinished(event) {
+      const bytes =
+        typeof event.encodedDataLength === "number" &&
+        Number.isFinite(event.encodedDataLength) &&
+        event.encodedDataLength > 0
+          ? event.encodedDataLength
+          : 0;
+      const url =
+        typeof event.requestId === "string"
+          ? seenUrlByRequestId.get(event.requestId)
+          : undefined;
+      if (typeof event.requestId === "string") {
+        seenUrlByRequestId.delete(event.requestId);
+      }
+
+      if (url === undefined) {
+        ignoredUnmatchedCount += 1;
+        ignoredUnmatchedBytes += bytes;
+        return;
+      }
+
+      const scheme = extractUrlScheme(url);
+      if (NON_NETWORK_SCHEMES.has(scheme)) {
+        ignoredNonNetworkCount += 1;
+        return;
+      }
+
+      if (isBlockedUrl?.(url)) {
+        ignoredBlockedCount += 1;
+        return;
+      }
+
+      requestCount += 1;
+      totalEncodedBytes += bytes;
+    },
+    getStats() {
+      return {
+        totalEncodedBytes,
+        requestCount,
+        ignoredUnmatchedCount,
+        ignoredUnmatchedBytes,
+        ignoredNonNetworkCount,
+        ignoredBlockedCount,
+      };
+    },
+  };
+}
+
 export interface NodeMetricsHandle {
   stop: () => Promise<{
     jsHeapPeakMb: number | null;
     totalTransferredKb: number;
     heapSamples: number;
     requestCount: number;
+    ignoredUnmatchedCount: number;
+    ignoredUnmatchedBytes: number;
+    ignoredNonNetworkCount: number;
+    ignoredBlockedCount: number;
   }>;
 }
 
 /**
  * Starts collecting JS heap peak (periodic CDP Performance.getMetrics) and
- * total encoded transfer bytes (CDP Network.loadingFinished).
+ * total encoded transfer bytes (CDP Network.loadingFinished matched against
+ * Network.requestWillBeSent).
  */
 export async function startNodeMetricsCollector(
   cdp: CDPSession,
-  intervalMs: number = HEAP_SAMPLE_INTERVAL_MS
+  intervalMs: number = HEAP_SAMPLE_INTERVAL_MS,
+  options?: { isBlockedUrl?: (url: string) => boolean }
 ): Promise<NodeMetricsHandle> {
   await cdp.send("Performance.enable");
   await cdp.send("Network.enable");
 
   let maxHeapBytes: number | null = null;
   let heapSamples = 0;
-  let totalEncodedBytes = 0;
-  let requestCount = 0;
   let polling = false;
   let stopped = false;
 
-  const onLoadingFinished = (event: { encodedDataLength?: number }) => {
-    requestCount += 1;
-    const bytes = event.encodedDataLength ?? 0;
-    if (Number.isFinite(bytes) && bytes > 0) {
-      totalEncodedBytes += bytes;
-    }
+  const tracker = createCdpTransferTracker(options?.isBlockedUrl);
+  const onRequestWillBeSent = (event: {
+    requestId?: string;
+    request?: { url?: string };
+  }) => {
+    tracker.onRequestWillBeSent(event);
   };
+  const onLoadingFinished = (event: {
+    requestId?: string;
+    encodedDataLength?: number;
+  }) => {
+    tracker.onLoadingFinished(event);
+  };
+  cdp.on("Network.requestWillBeSent", onRequestWillBeSent);
   cdp.on("Network.loadingFinished", onLoadingFinished);
 
   const sampleHeap = async () => {
@@ -86,14 +200,20 @@ export async function startNodeMetricsCollector(
           // Session closed
         }
       }
+      cdp.off("Network.requestWillBeSent", onRequestWillBeSent);
       cdp.off("Network.loadingFinished", onLoadingFinished);
 
+      const stats = tracker.getStats();
       return {
         jsHeapPeakMb:
           maxHeapBytes === null ? null : maxHeapBytes / (1024 * 1024),
-        totalTransferredKb: totalEncodedBytes / 1024,
+        totalTransferredKb: stats.totalEncodedBytes / 1024,
         heapSamples,
-        requestCount,
+        requestCount: stats.requestCount,
+        ignoredUnmatchedCount: stats.ignoredUnmatchedCount,
+        ignoredUnmatchedBytes: stats.ignoredUnmatchedBytes,
+        ignoredNonNetworkCount: stats.ignoredNonNetworkCount,
+        ignoredBlockedCount: stats.ignoredBlockedCount,
       };
     },
   };
@@ -176,7 +296,10 @@ export function extractUrlScheme(rawUrl: string): string {
  *   plus up to `MAX_UNMEASURED_DETAILS` entries in `unmeasured`.
  * - Returns `harKb: null` only if the HAR file cannot be read or is malformed.
  */
-export function analyzeHarTransfer(harPath: string): {
+export function analyzeHarTransfer(
+  harPath: string,
+  options?: { isBlockedUrl?: (url: string) => boolean }
+): {
   harKb: number | null;
   skipped: Record<string, number>;
   unmeasuredCount: number;
@@ -198,6 +321,10 @@ export function analyzeHarTransfer(harPath: string): {
       const scheme = extractUrlScheme(url);
       if (NON_NETWORK_SCHEMES.has(scheme)) {
         skipped[scheme] = (skipped[scheme] ?? 0) + 1;
+        continue;
+      }
+      if (options?.isBlockedUrl?.(url)) {
+        skipped["blocked"] = (skipped["blocked"] ?? 0) + 1;
         continue;
       }
 
@@ -255,9 +382,10 @@ export function analyzeHarTransfer(harPath: string): {
 export function reconcileTransfer(
   cdpKb: number,
   harPath: string,
-  toleranceRatio: number = HAR_RECONCILE_TOLERANCE_RATIO
+  toleranceRatio: number = HAR_RECONCILE_TOLERANCE_RATIO,
+  options?: { isBlockedUrl?: (url: string) => boolean }
 ): TransferReconciliation {
-  const analysis = analyzeHarTransfer(harPath);
+  const analysis = analyzeHarTransfer(harPath, options);
   if (analysis.harKb === null) {
     return {
       cdpKb,

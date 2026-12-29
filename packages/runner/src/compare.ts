@@ -2,7 +2,15 @@ import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright";
 import { isPresetVerified, loadPresetWithMeta } from "@vitaltest/presets";
+import {
+  createBlockMatcher,
+  resolveBlockPatterns,
+} from "./blockRequests.js";
 import { runCpuBenchmark } from "./benchmark.js";
+import {
+  evaluateTargetHealth,
+  type SideTargetHealth,
+} from "./targetHealth.js";
 import { readCgroupLimits } from "./cgroup.js";
 import { countLcpIdentityChanges } from "./collect/lcpBreakdown.js";
 import {
@@ -100,6 +108,8 @@ export interface CompareOptions {
   baseRef?: string;
   headRef?: string;
   runUrl?: string;
+  blockPatterns?: string[];
+  blockDefaults?: boolean;
 }
 
 function buildCompareContext(options: {
@@ -251,6 +261,19 @@ export async function compareVitaltest(
   const extraHeaders = parseHeadersFromEnv(process.env);
   const extraHeaderNames = Object.keys(extraHeaders);
   const extraHeaderSecretValues = Object.values(extraHeaders);
+  const blockDefaults = options.blockDefaults ?? true;
+  const resolvedBlockPatterns = resolveBlockPatterns({
+    blockDefaults,
+    customPatterns: options.blockPatterns,
+  });
+  const blockMatcher = createBlockMatcher(resolvedBlockPatterns);
+  const isBlockedUrl = (url: string) => blockMatcher.match(url) !== null;
+  const blockedCounts: Record<CompareSide, number> = { base: 0, head: 0 };
+  const matchedBlockPatterns = new Set<string>();
+  const firstHealthBySide: Record<CompareSide, SideTargetHealth | null> = {
+    base: null,
+    head: null,
+  };
   const allowedHeaderOrigins =
     extraHeaderNames.length > 0
       ? parseHeaderOriginsEnv(process.env.VITALTEST_HEADER_ORIGINS, [
@@ -456,10 +479,21 @@ export async function compareVitaltest(
       clickToPaintMs: Record<string, number | null>,
       passWarnings: string[],
       onFirstGoto?: () => Promise<void>
-    ): Promise<{ documentStatus: number | null; documentOrigin: string | null }> => {
+    ): Promise<{
+      documentStatus: number | null;
+      documentOrigin: string | null;
+      documentTitle: string | null;
+      documentBytes: number | null;
+      requestedUrl: string | null;
+      finalUrl: string | null;
+    }> => {
       let ranFirstGoto = false;
       let documentStatus: number | null = null;
       let documentOrigin: string | null = null;
+      let documentTitle: string | null = null;
+      let documentBytes: number | null = null;
+      let requestedUrl: string | null = null;
+      let finalUrl: string | null = null;
       for (const step of flow.steps) {
         if (step.type === "goto") {
           const response = await page.goto(step.url, {
@@ -468,12 +502,34 @@ export async function compareVitaltest(
           });
           if (!ranFirstGoto) {
             ranFirstGoto = true;
+            requestedUrl = step.url;
             documentStatus = response ? response.status() : null;
-            const finalUrl = response ? response.url() : page.url();
+            finalUrl = response ? response.url() : page.url();
             try {
               documentOrigin = new URL(finalUrl).origin;
             } catch {
               documentOrigin = null;
+            }
+            try {
+              documentTitle = await page.title();
+            } catch {
+              documentTitle = null;
+            }
+            try {
+              if (response) {
+                const body = await response.body();
+                documentBytes = body.byteLength;
+              } else {
+                const html = await page.content();
+                documentBytes = Buffer.byteLength(html, "utf8");
+              }
+            } catch {
+              try {
+                const html = await page.content();
+                documentBytes = Buffer.byteLength(html, "utf8");
+              } catch {
+                documentBytes = null;
+              }
             }
             if (onFirstGoto) {
               await onFirstGoto();
@@ -504,7 +560,14 @@ export async function compareVitaltest(
           }
         }
       }
-      return { documentStatus, documentOrigin };
+      return {
+        documentStatus,
+        documentOrigin,
+        documentTitle,
+        documentBytes,
+        requestedUrl,
+        finalUrl,
+      };
     };
 
     const applyActiveShaping = async (cdp: CDPSession) => {
@@ -514,13 +577,29 @@ export async function compareVitaltest(
       return applyCdpShaping(cdp, preset, effectiveMode, appliedLimits);
     };
 
-    const installHeaderRoute = async (
-      ctx: Awaited<ReturnType<Browser["newContext"]>>
+    const installContextRoutes = async (
+      ctx: Awaited<ReturnType<Browser["newContext"]>>,
+      onBlocked?: (matchedPattern: string) => void
     ) => {
-      if (extraHeaderNames.length === 0) return;
+      if (
+        extraHeaderNames.length === 0 &&
+        blockMatcher.patterns.length === 0
+      ) {
+        return;
+      }
       await ctx.route("**/*", async (route) => {
         const req = route.request();
-        if (shouldApplyHeadersToUrl(req.url(), allowedHeaderOrigins)) {
+        const url = req.url();
+        const matched = blockMatcher.match(url);
+        if (matched !== null) {
+          onBlocked?.(matched);
+          await route.abort("blockedbyclient");
+          return;
+        }
+        if (
+          extraHeaderNames.length > 0 &&
+          shouldApplyHeadersToUrl(url, allowedHeaderOrigins)
+        ) {
           await route.continue({
             headers: {
               ...req.headers(),
@@ -540,7 +619,7 @@ export async function compareVitaltest(
       currentSide = side;
       currentAttempt = 0;
       const context = await browser.newContext();
-      await installHeaderRoute(context);
+      await installContextRoutes(context);
       const page = await context.newPage();
       const warmupTracker = installNetworkTracker(page);
       const cdp = await context.newCDPSession(page);
@@ -550,7 +629,30 @@ export async function compareVitaltest(
       recordedNotApplied = shapingInfo.notApplied;
 
       try {
-        await executeFlowSteps(sideState[side].flow, page, false, {}, []);
+        const meta = await executeFlowSteps(
+          sideState[side].flow,
+          page,
+          false,
+          {},
+          []
+        );
+        if (meta.requestedUrl && meta.finalUrl) {
+          let reqOrigin = "";
+          try {
+            reqOrigin = new URL(meta.requestedUrl).origin;
+          } catch {
+            reqOrigin = meta.requestedUrl;
+          }
+          firstHealthBySide[side] = {
+            requestedUrl: meta.requestedUrl,
+            requestedOrigin: reqOrigin,
+            finalUrl: meta.finalUrl,
+            finalOrigin: meta.documentOrigin ?? meta.finalUrl,
+            status: meta.documentStatus,
+            title: meta.documentTitle ?? "",
+            documentBytes: meta.documentBytes,
+          };
+        }
         await warmupTracker.waitForNetworkQuiet({
           quietMs: NETWORK_IDLE_MS,
           timeoutMs: SETTLE_TIMEOUT_MS,
@@ -603,8 +705,13 @@ export async function compareVitaltest(
         let ignoredInFlight: Record<string, number> = {};
         let inFlightRequests: string[] = [];
 
+        let passBlockedCount = 0;
         try {
-          await installHeaderRoute(context);
+          await installContextRoutes(context, (pattern) => {
+            passBlockedCount += 1;
+            blockedCounts[side] += 1;
+            matchedBlockPatterns.add(pattern);
+          });
           await installInPageCollector(context);
           const page = await context.newPage();
           page.on("crash", () => {
@@ -620,7 +727,8 @@ export async function compareVitaltest(
 
           nodeCollector = await startNodeMetricsCollector(
             cdp,
-            HEAP_SAMPLE_INTERVAL_MS
+            HEAP_SAMPLE_INTERVAL_MS,
+            { isBlockedUrl }
           );
 
           const flowMeta = await executeFlowSteps(
@@ -694,7 +802,8 @@ export async function compareVitaltest(
           const transferReconciliation = reconcileTransfer(
             nodeMetrics.totalTransferredKb,
             harPath,
-            HAR_RECONCILE_TOLERANCE_RATIO
+            HAR_RECONCILE_TOLERANCE_RATIO,
+            { isBlockedUrl }
           );
           const transferVerified = transferReconciliation.status !== "MISMATCH";
           passWarnings.push(
@@ -745,6 +854,13 @@ export async function compareVitaltest(
             inFlightRequests,
             documentStatus: flowMeta.documentStatus,
             documentOrigin: flowMeta.documentOrigin,
+            documentTitle: flowMeta.documentTitle,
+            documentBytes: flowMeta.documentBytes,
+            requestedUrl: flowMeta.requestedUrl,
+            finalUrl: flowMeta.finalUrl,
+            ignoredUnmatchedCount: nodeMetrics.ignoredUnmatchedCount,
+            ignoredUnmatchedBytes: nodeMetrics.ignoredUnmatchedBytes,
+            blockedCount: passBlockedCount,
             requestCount: nodeMetrics.requestCount,
             harPath: recordedHarPath,
             cpuThrottle,
@@ -879,9 +995,15 @@ export async function compareVitaltest(
       }
     };
 
-    const tPasses = Date.now();
-    await executeSchedule(options.pairs, 0, "initial");
-    phaseTimings.passesMs = Date.now() - tPasses;
+    const warmupTargetHealth = evaluateTargetHealth({
+      base: firstHealthBySide.base,
+      head: firstHealthBySide.head,
+    });
+    if (!warmupTargetHealth.unmeasurable) {
+      const tPasses = Date.now();
+      await executeSchedule(options.pairs, 0, "initial");
+      phaseTimings.passesMs = Date.now() - tPasses;
+    }
 
     const buildMetricKeys = () => [
       "lcpMs",
@@ -930,6 +1052,7 @@ export async function compareVitaltest(
     );
 
     const shouldConfirm =
+      !warmupTargetHealth.unmeasurable &&
       lossRegime !== "resilience" &&
       !initialBaseInsufficient &&
       !initialHeadInsufficient &&
@@ -1021,8 +1144,50 @@ export async function compareVitaltest(
     ...[...clickLabels].sort().map((label) => `clickToPaintMs.${label}`),
   ];
 
-  const metrics = metricKeys.map((metric) =>
-    buildCompareMetricRow({
+  const pickSideHealth = (side: CompareSide): SideTargetHealth | null => {
+    const validPass = passResults.find(
+      (p) =>
+        p.side === side &&
+        isValidCountedPass(p) &&
+        p.requestedUrl &&
+        p.finalUrl
+    );
+    const anyPass =
+      validPass ??
+      passResults.find((p) => p.side === side && p.requestedUrl && p.finalUrl);
+    if (anyPass && anyPass.requestedUrl && anyPass.finalUrl) {
+      let reqOrigin = anyPass.requestedUrl;
+      try {
+        reqOrigin = new URL(anyPass.requestedUrl).origin;
+      } catch {
+        // keep raw
+      }
+      return {
+        requestedUrl: redactQueryParams(anyPass.requestedUrl),
+        requestedOrigin: reqOrigin,
+        finalUrl: redactQueryParams(anyPass.finalUrl),
+        finalOrigin: anyPass.documentOrigin ?? redactQueryParams(anyPass.finalUrl),
+        status: anyPass.documentStatus ?? null,
+        title: anyPass.documentTitle ?? "",
+        documentBytes: anyPass.documentBytes ?? null,
+      };
+    }
+    const warmup = firstHealthBySide[side];
+    if (!warmup) return null;
+    return {
+      ...warmup,
+      requestedUrl: redactQueryParams(warmup.requestedUrl),
+      finalUrl: redactQueryParams(warmup.finalUrl),
+    };
+  };
+
+  const targetHealth = evaluateTargetHealth({
+    base: pickSideHealth("base"),
+    head: pickSideHealth("head"),
+  });
+
+  const metrics = metricKeys.map((metric) => {
+    const row = buildCompareMetricRow({
       metric,
       baseValues: initialBaseValid.map((p) => getPassMetricValue(p, metric)),
       headValues: initialHeadValid.map((p) => getPassMetricValue(p, metric)),
@@ -1049,13 +1214,23 @@ export async function compareVitaltest(
       combinedHeadInsufficient: confirmOnFlagTriggered
         ? combinedHeadInsufficient
         : undefined,
-    })
-  );
+    });
+    if (targetHealth.unmeasurable && row.tier !== "informational") {
+      return {
+        ...row,
+        firstRoundVerdict: "NO_VERDICT" as const,
+        finalVerdict: "NO_VERDICT" as const,
+        reason: `Target UNMEASURABLE: ${targetHealth.reasons[0] ?? "health guard failed"}`,
+      };
+    }
+    return row;
+  });
 
   const overallVerdict = computeOverallVerdict({
     lossRegime,
     baseInsufficient: combinedBaseInsufficient,
     headInsufficient: combinedHeadInsufficient,
+    targetUnmeasurable: targetHealth.unmeasurable,
     metrics,
   });
 
@@ -1065,6 +1240,12 @@ export async function compareVitaltest(
       : null;
 
   const warnings: string[] = [];
+  if (targetHealth.unmeasurable) {
+    for (const r of targetHealth.reasons) {
+      warnings.push(`UNMEASURABLE: ${r}`);
+    }
+  }
+  warnings.push(...targetHealth.warnings);
   if (inconclusiveReason) {
     warnings.push(`INCONCLUSIVE: ${inconclusiveReason}`);
   }
@@ -1182,7 +1363,17 @@ export async function compareVitaltest(
         return null;
       }
     }),
+    isBlockedUrl,
   });
+
+  const blockedRequests = {
+    patterns: resolvedBlockPatterns,
+    defaultsEnabled: blockDefaults,
+    baseCount: blockedCounts.base,
+    headCount: blockedCounts.head,
+    totalCount: blockedCounts.base + blockedCounts.head,
+    matchedPatterns: [...matchedBlockPatterns].sort(),
+  };
 
   const context = buildCompareContext({
     baseUrl: baseFirstGotoUrl,
@@ -1232,6 +1423,8 @@ export async function compareVitaltest(
     confirmExtraPairsRun,
     overallVerdict,
     inconclusiveReason,
+    targetHealth,
+    blockedRequests,
     ruleParameters: {
       metrics: METRIC_RULES,
       clickDefault: CLICK_METRIC_RULE,

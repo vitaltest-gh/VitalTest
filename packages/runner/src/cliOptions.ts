@@ -33,6 +33,8 @@ export const CompareCliOptionsSchema = z
     baseRef: z.string().min(1).optional(),
     headRef: z.string().min(1).optional(),
     runUrl: z.string().min(1).optional(),
+    blockPattern: z.array(z.string().min(1)).optional(),
+    blockDefaults: z.boolean().optional(),
   })
   .refine((opts) => Boolean(opts.preset) !== Boolean(opts.presetFile), {
     message: "Provide exactly one of --preset <name> or --preset-file <path>.",

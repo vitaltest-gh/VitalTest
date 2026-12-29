@@ -44,6 +44,7 @@ export const OverallVerdictSchema = z.enum([
   "UNCONFIRMED (within noise)",
   "RESILIENCE_ONLY",
   "INCONCLUSIVE",
+  "UNMEASURABLE",
 ]);
 export type OverallVerdict = z.infer<typeof OverallVerdictSchema>;
 
@@ -142,6 +143,33 @@ export const ResourceDiffSchema = z.strictObject({
   rows: z.array(ResourceDiffRowSchema),
 });
 
+export const SideTargetHealthSchema = z.strictObject({
+  requestedUrl: z.string(),
+  requestedOrigin: z.string(),
+  finalUrl: z.string(),
+  finalOrigin: z.string(),
+  status: z.number().int().nullable(),
+  title: z.string(),
+  documentBytes: z.number().int().min(0).nullable(),
+});
+
+export const TargetHealthSchema = z.strictObject({
+  unmeasurable: z.boolean(),
+  reasons: z.array(z.string()),
+  warnings: z.array(z.string()),
+  base: SideTargetHealthSchema.nullable(),
+  head: SideTargetHealthSchema.nullable(),
+});
+
+export const BlockedRequestsSummarySchema = z.strictObject({
+  patterns: z.array(z.string()),
+  defaultsEnabled: z.boolean(),
+  baseCount: z.number().int().min(0),
+  headCount: z.number().int().min(0),
+  totalCount: z.number().int().min(0),
+  matchedPatterns: z.array(z.string()),
+});
+
 export const CompareResultSchema = z.strictObject({
   schemaVersion: z.literal(1),
   timestamp: z.string(),
@@ -151,6 +179,8 @@ export const CompareResultSchema = z.strictObject({
   confirmExtraPairsRun: z.number().int().min(0),
   overallVerdict: OverallVerdictSchema,
   inconclusiveReason: z.string().nullable(),
+  targetHealth: TargetHealthSchema.optional(),
+  blockedRequests: BlockedRequestsSummarySchema.optional(),
   ruleParameters: z.strictObject({
     metrics: z.record(z.string(), MetricRuleSchema),
     clickDefault: MetricRuleSchema,

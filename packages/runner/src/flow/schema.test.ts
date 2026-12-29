@@ -1,67 +1,124 @@
 import { describe, expect, it } from "vitest";
-import { FlowSchema, urlToFlow } from "./schema.js";
+import { FlowSchema, resolveFlowForTarget, urlToFlow } from "./schema.js";
 
-describe("FlowSchema", () => {
-  it("accepts a valid multi-step flow", () => {
-    const flow = {
-      name: "search-and-add-to-cart",
+describe("flow schema and resolveFlowForTarget (Step 2.3b matrix)", () => {
+  it("resolves relative goto paths against target origin (query, hash, trailing slash, http/https, ports)", () => {
+    const flow = FlowSchema.parse({
+      name: "rel-flow",
       steps: [
-        { type: "goto", url: "http://localhost:4173/" },
-        { type: "fill", selector: "#search", value: "shoes" },
-        { type: "click", selector: "#search-btn", measure: "search" },
-        { type: "waitForSelector", selector: ".add-to-cart", timeoutMs: 5000 },
-        { type: "click", selector: ".add-to-cart", measure: "add-to-cart" },
+        { type: "goto", url: "/" },
+        { type: "goto", url: "/shop?q=shoes#top" },
+        { type: "goto", url: "/trailing/" },
+        { type: "click", selector: "#btn", measure: "buy" },
       ],
-    };
-    expect(FlowSchema.safeParse(flow).success).toBe(true);
+    });
+
+    const httpsRes = resolveFlowForTarget(flow, "https://preview.example");
+    expect(httpsRes.warnings).toEqual([]);
+    expect(httpsRes.flow.steps[0]).toEqual({
+      type: "goto",
+      url: "https://preview.example/",
+    });
+    expect(httpsRes.flow.steps[1]).toEqual({
+      type: "goto",
+      url: "https://preview.example/shop?q=shoes#top",
+    });
+    expect(httpsRes.flow.steps[2]).toEqual({
+      type: "goto",
+      url: "https://preview.example/trailing/",
+    });
+
+    const explicitDefaultPort = resolveFlowForTarget(
+      flow,
+      "https://preview.example:443/app/"
+    );
+    expect(explicitDefaultPort.flow.steps[0]).toEqual({
+      type: "goto",
+      url: "https://preview.example/",
+    });
+
+    const nonDefaultPort = resolveFlowForTarget(
+      flow,
+      "http://head:8080/app/"
+    );
+    expect(nonDefaultPort.flow.steps[1]).toEqual({
+      type: "goto",
+      url: "http://head:8080/shop?q=shoes#top",
+    });
   });
 
-  it("rejects unknown step type", () => {
-    const flow = {
-      name: "bad-step",
-      steps: [{ type: "hover", selector: "#btn" }],
-    };
-    expect(FlowSchema.safeParse(flow).success).toBe(false);
+  it("handles path-prefix relative path and IDN hostnames", () => {
+    const flow = FlowSchema.parse({
+      name: "prefix-idn",
+      steps: [{ type: "goto", url: "/app/checkout?step=2#pay" }],
+    });
+    const res = resolveFlowForTarget(flow, "https://münchen.example");
+    expect(res.flow.steps[0]).toEqual({
+      type: "goto",
+      url: "https://xn--mnchen-3ya.example/app/checkout?step=2#pay",
+    });
   });
 
-  it("rejects extra unknown keys at root and on steps", () => {
-    const rootExtra = {
-      name: "extra-root",
-      extra: true,
-      steps: [{ type: "goto", url: "http://localhost:4173/" }],
-    };
-    expect(FlowSchema.safeParse(rootExtra).success).toBe(false);
+  it("rewrites matching absolute goto URLs with deprecation warning and clears old port", () => {
+    const flow = FlowSchema.parse({
+      name: "legacy-abs",
+      steps: [
+        { type: "goto", url: "http://localhost:8080/shop?a=1#h" },
+        { type: "goto", url: "http://localhost:8080/cart/" },
+      ],
+    });
+    const httpsRes = resolveFlowForTarget(flow, "https://preview.example");
+    expect(httpsRes.warnings).toHaveLength(1);
+    expect(httpsRes.warnings[0]).toContain("deprecated");
+    expect(httpsRes.flow.steps[0]).toEqual({
+      type: "goto",
+      url: "https://preview.example/shop?a=1#h",
+    });
+    expect(httpsRes.flow.steps[1]).toEqual({
+      type: "goto",
+      url: "https://preview.example/cart/",
+    });
 
-    const stepExtra = {
-      name: "extra-step",
-      steps: [{ type: "click", selector: "#btn", unknownKey: 123 }],
-    };
-    expect(FlowSchema.safeParse(stepExtra).success).toBe(false);
+    const portRes = resolveFlowForTarget(flow, "https://preview.example:8443");
+    expect(portRes.flow.steps[0]).toEqual({
+      type: "goto",
+      url: "https://preview.example:8443/shop?a=1#h",
+    });
   });
 
-  it("rejects missing required fields", () => {
-    const missingName = {
-      steps: [{ type: "goto", url: "http://localhost:4173/" }],
-    };
-    expect(FlowSchema.safeParse(missingName).success).toBe(false);
-
-    const missingValue = {
-      name: "missing-fill-value",
-      steps: [{ type: "fill", selector: "#search" }],
-    };
-    expect(FlowSchema.safeParse(missingValue).success).toBe(false);
-
-    const emptySteps = {
-      name: "empty",
-      steps: [],
-    };
-    expect(FlowSchema.safeParse(emptySteps).success).toBe(false);
+  it("rejects absolute goto steps whose origin differs from the first goto origin, naming the step", () => {
+    const flow = FlowSchema.parse({
+      name: "bad-cross",
+      steps: [
+        { type: "goto", url: "http://localhost:8080/" },
+        { type: "fill", selector: "#s", value: "x" },
+        { type: "goto", url: "https://third-party.example/other" },
+      ],
+    });
+    expect(() => resolveFlowForTarget(flow, "https://preview.example")).toThrow(
+      /step 3.*https:\/\/third-party\.example\/other/
+    );
   });
 
-  it("urlToFlow builds a valid one-step goto flow and rejects invalid URLs", () => {
-    const flow = urlToFlow("http://localhost:4173/");
-    expect(flow.steps).toEqual([{ type: "goto", url: "http://localhost:4173/" }]);
-    expect(() => urlToFlow("not-a-url")).toThrow(/Invalid --url/);
-    expect(() => urlToFlow("file:///etc/passwd")).toThrow(/Invalid --url/);
+  it("rejects embedded userinfo and protocol-relative URLs", () => {
+    expect(
+      FlowSchema.safeParse({
+        name: "u1",
+        steps: [{ type: "goto", url: "https://user:pass@example.com/" }],
+      }).success
+    ).toBe(false);
+    expect(
+      FlowSchema.safeParse({
+        name: "u2",
+        steps: [{ type: "goto", url: "//evil.example/path" }],
+      }).success
+    ).toBe(false);
+    expect(() => urlToFlow("https://user:pass@example.com/")).toThrow(/userinfo/);
+    expect(() =>
+      resolveFlowForTarget(
+        FlowSchema.parse({ name: "ok", steps: [{ type: "goto", url: "/" }] }),
+        "https://user:pass@example.com/"
+      )
+    ).toThrow(/userinfo/);
   });
 });

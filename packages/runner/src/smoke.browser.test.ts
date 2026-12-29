@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -5,6 +6,10 @@ import { join } from "node:path";
 import { loadPreset } from "@vitaltest/presets";
 import { chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  reconcileTransfer,
+  startNodeMetricsCollector,
+} from "./collect/nodeMetrics.js";
 import {
   collectInPageMetrics,
   installInPageCollector,
@@ -138,6 +143,98 @@ describe.skipIf(!RUN_BROWSER)("browser smoke test (RUN_BROWSER_TESTS=1)", () => 
       }
     } finally {
       await browser.close();
+    }
+  }, 45_000);
+
+  it("reconciles CDP and HAR identically for cross-origin iframe and srcdoc iframe (Issue #3 repro)", async () => {
+    const payload = "console.log(1);\n".repeat(700); // ~11.2 KB script body
+    const srcdocHtml = "<!doctype html><html><body>" + "x".repeat(11_120) + "</body></html>";
+
+    const srvB = createServer((req, res) => {
+      if (req.url === "/frame.html") {
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end('<!doctype html><html><body>frame<script src="/frame.js"></script></body></html>');
+      } else if (req.url === "/frame.js") {
+        res.writeHead(200, { "content-type": "application/javascript" });
+        res.end(payload);
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    await new Promise<void>((r) => srvB.listen(0, "127.0.0.1", r));
+    const portB = (srvB.address() as AddressInfo).port;
+
+    const srvA = createServer((req, res) => {
+      if (req.url === "/cross-origin") {
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end(`<!doctype html><html><body>main<iframe src="http://localhost:${portB}/frame.html"></iframe></body></html>`);
+      } else if (req.url === "/base-with-srcdoc") {
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end('<!doctype html><html><body>main<script src="/inject-srcdoc.js" async></script></body></html>');
+      } else if (req.url === "/inject-srcdoc.js") {
+        res.writeHead(200, { "content-type": "application/javascript" });
+        res.end(`(function(){var f=document.createElement("iframe");f.srcdoc=${JSON.stringify(srcdocHtml)};document.body.appendChild(f);})();`);
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    await new Promise<void>((r) => srvA.listen(0, "127.0.0.1", r));
+    const portA = (srvA.address() as AddressInfo).port;
+
+    const browser = await chromium.launch({ headless: true });
+    try {
+      // 1. Cross-origin iframe served from second origin
+      {
+        const harPath = join(tempRoot, "repro-cross-origin.har");
+        const ctx = await browser.newContext({
+          recordHar: { path: harPath, mode: "full", content: "omit" },
+        });
+        const page = await ctx.newPage();
+        const tracker = installNetworkTracker(page);
+        const cdp = await ctx.newCDPSession(page);
+        const collector = await startNodeMetricsCollector(cdp, 100);
+        await page.goto(`http://127.0.0.1:${portA}/cross-origin`, { waitUntil: "load" });
+        await tracker.waitForNetworkQuiet({ quietMs: 300, timeoutMs: 5000 });
+        const nm = await collector.stop();
+        tracker.detach();
+        await cdp.detach();
+        await ctx.close();
+        const recon = reconcileTransfer(nm.totalTransferredKb, harPath);
+        expect(recon.status).toBe("OK");
+        expect(recon.diffPct).toBe(0);
+        expect(nm.requestCount).toBe(3);
+      }
+
+      // 2. Base-only inline srcdoc iframe (Issue #3 mechanism)
+      {
+        const harPath = join(tempRoot, "repro-srcdoc.har");
+        const ctx = await browser.newContext({
+          recordHar: { path: harPath, mode: "full", content: "omit" },
+        });
+        const page = await ctx.newPage();
+        const tracker = installNetworkTracker(page);
+        const cdp = await ctx.newCDPSession(page);
+        const collector = await startNodeMetricsCollector(cdp, 100);
+        await page.goto(`http://127.0.0.1:${portA}/base-with-srcdoc`, { waitUntil: "load" });
+        await tracker.waitForNetworkQuiet({ quietMs: 300, timeoutMs: 5000 });
+        await page.waitForTimeout(150);
+        const nm = await collector.stop();
+        tracker.detach();
+        await cdp.detach();
+        await ctx.close();
+        const recon = reconcileTransfer(nm.totalTransferredKb, harPath);
+        expect(recon.status).toBe("OK");
+        expect(recon.diffPct).toBe(0);
+        expect(nm.requestCount).toBe(2);
+        expect(nm.ignoredUnmatchedCount).toBeGreaterThanOrEqual(1);
+        expect(nm.ignoredUnmatchedBytes).toBeGreaterThan(10_000);
+      }
+    } finally {
+      await browser.close();
+      await new Promise<void>((r) => srvA.close(() => r()));
+      await new Promise<void>((r) => srvB.close(() => r()));
     }
   }, 45_000);
 });

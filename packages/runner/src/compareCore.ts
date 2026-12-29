@@ -291,8 +291,12 @@ export function computeOverallVerdict(params: {
   lossRegime: LossRegime;
   baseInsufficient: boolean;
   headInsufficient: boolean;
+  targetUnmeasurable?: boolean;
   metrics: ReadonlyArray<{ finalVerdict: MetricVerdict }>;
 }): OverallVerdict {
+  if (params.targetUnmeasurable) {
+    return "UNMEASURABLE";
+  }
   if (params.baseInsufficient || params.headInsufficient) {
     return "INCONCLUSIVE";
   }

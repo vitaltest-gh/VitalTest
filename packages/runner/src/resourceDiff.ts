@@ -96,12 +96,13 @@ export interface ParsedPassResourceMap {
  */
 export function parseHarResourceBytes(
   harPath: string,
-  documentOrigin?: string | null
+  documentOrigin?: string | null,
+  options?: { isBlockedUrl?: (url: string) => boolean }
 ): ParsedPassResourceMap | null {
   try {
     const raw = JSON.parse(readFileSync(harPath, "utf8")) as RawHarFile;
     if (!Array.isArray(raw.log?.entries)) return null;
-    return parseHarEntriesResourceBytes(raw.log.entries, documentOrigin);
+    return parseHarEntriesResourceBytes(raw.log.entries, documentOrigin, options);
   } catch {
     return null;
   }
@@ -112,7 +113,8 @@ export function parseHarResourceBytes(
  */
 export function parseHarEntriesResourceBytes(
   entries: readonly RawHarEntry[],
-  documentOrigin?: string | null
+  documentOrigin?: string | null,
+  options?: { isBlockedUrl?: (url: string) => boolean }
 ): ParsedPassResourceMap {
   const bytesByKey = new Map<string, number>();
   const metaByKey = new Map<
@@ -122,6 +124,7 @@ export function parseHarEntriesResourceBytes(
 
   for (const entry of entries) {
     const rawUrl = typeof entry.request?.url === "string" ? entry.request.url : "";
+    if (options?.isBlockedUrl?.(rawUrl)) continue;
     const method =
       typeof entry.request?.method === "string" && entry.request.method.length > 0
         ? entry.request.method
@@ -253,6 +256,7 @@ export function computeResourceDiffFromHarFiles(params: {
   headDocumentOrigin?: string | null;
   baseDocumentOrigins?: readonly (string | null | undefined)[];
   headDocumentOrigins?: readonly (string | null | undefined)[];
+  isBlockedUrl?: (url: string) => boolean;
   thresholdBytes?: number;
   maxRows?: number;
 }): ResourceDiffResult {
@@ -260,7 +264,8 @@ export function computeResourceDiffFromHarFiles(params: {
     .map((p, i) =>
       parseHarResourceBytes(
         p,
-        params.baseDocumentOrigins?.[i] ?? params.baseDocumentOrigin
+        params.baseDocumentOrigins?.[i] ?? params.baseDocumentOrigin,
+        params.isBlockedUrl ? { isBlockedUrl: params.isBlockedUrl } : undefined
       )
     )
     .filter((m): m is ParsedPassResourceMap => m !== null);
@@ -268,7 +273,8 @@ export function computeResourceDiffFromHarFiles(params: {
     .map((p, i) =>
       parseHarResourceBytes(
         p,
-        params.headDocumentOrigins?.[i] ?? params.headDocumentOrigin
+        params.headDocumentOrigins?.[i] ?? params.headDocumentOrigin,
+        params.isBlockedUrl ? { isBlockedUrl: params.isBlockedUrl } : undefined
       )
     )
     .filter((m): m is ParsedPassResourceMap => m !== null);
