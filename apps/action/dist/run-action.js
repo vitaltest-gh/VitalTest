@@ -11680,7 +11680,7 @@ var require_dns = __commonJS({
   "../../node_modules/.pnpm/undici@6.29.2/node_modules/undici/lib/interceptor/dns.js"(exports, module) {
     "use strict";
     var { isIP } = __require("node:net");
-    var { lookup } = __require("node:dns");
+    var { lookup: lookup2 } = __require("node:dns");
     var DecoratorHandler = require_decorator_handler();
     var { InvalidArgumentError, InformationalError } = require_errors();
     var maxInt = Math.pow(2, 31) - 1;
@@ -11770,7 +11770,7 @@ var require_dns = __commonJS({
         }
       }
       #defaultLookup(origin, opts, cb) {
-        lookup(
+        lookup2(
           origin.hostname,
           {
             all: true,
@@ -43474,6 +43474,25 @@ function date4(params) {
   return _coercedDate(ZodDate, params);
 }
 
+// src/escape.ts
+var MAX_PAGE_TEXT_LENGTH = 200;
+var CONTROL_CHARS_RE = /[\x00-\x1f\x7f]+/g;
+function escapePageText(raw, maxLength = MAX_PAGE_TEXT_LENGTH) {
+  let out = String(raw ?? "");
+  out = out.replace(/\r?\n|\t/g, " ").replace(CONTROL_CHARS_RE, "");
+  out = out.replaceAll(/<!--\s*vitaltest-pr-report\s*-->/gi, "[marker-stripped]");
+  out = out.replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  out = out.replaceAll("`", "'");
+  out = out.replaceAll("![", "!\\[");
+  out = out.replaceAll("|", "\\|");
+  out = out.replaceAll(/@([A-Za-z0-9_-]+)/g, "@\u200B$1");
+  out = out.replace(/\s{2,}/g, " ").trim();
+  if (maxLength > 1 && out.length > maxLength) {
+    out = `${out.slice(0, maxLength - 1).trimEnd()}\u2026`;
+  }
+  return out;
+}
+
 // src/lcpAttribution.ts
 var PART_SPECS = [
   { key: "ttfbMs", label: "TTFB" },
@@ -43798,7 +43817,7 @@ function buildHeadline(compare, showUrls) {
   const ov = compare.overallVerdict;
   if (ov === "UNMEASURABLE") {
     const reasons = compare.targetHealth?.reasons ?? [];
-    const reasonText = reasons.length > 0 ? reasons.map((r) => showUrls ? r : redactUrlsInText(r)).join(" ") : "One or both targets failed the health check (non-2xx status, cross-site redirect, or empty document).";
+    const reasonText = reasons.length > 0 ? reasons.map((r) => escapePageText(showUrls ? r : redactUrlsInText(r))).join(" ") : "One or both targets failed the health check (non-2xx status, cross-site redirect, or empty document).";
     return {
       heading: "## VitalTest: Target could not be measured (no verdicts)",
       subline: `Advisory only \u2014 ${reasonText}`
@@ -43907,7 +43926,7 @@ function buildRunContextLine(compare, showUrls) {
       if (isInternalContainerUrl(url2)) {
         return refPart ? `${side} (${refPart})` : `${side} (static build)`;
       }
-      const safe = `\`${escapeCell(redactUrlQuery(url2))}\``;
+      const safe = `\`${escapePageText(redactUrlQuery(url2))}\``;
       return refPart ? `${side} ${safe} (${refPart})` : `${side} ${safe}`;
     }
     if (refPart) return `${side} (${refPart})`;
@@ -44018,18 +44037,17 @@ function buildTargetHealthDetails(compare, showUrls) {
   const isOpen = th.unmeasurable || th.warnings.length > 0;
   const openTag = isOpen ? "<details open>" : "<details>";
   const fmtSideRow = (label, s) => {
-    if (!s) return `| ${label} | n/a | n/a | n/a | n/a |`;
-    const urlText = showUrls ? `\`${escapeCell(redactUrlQuery(s.finalUrl))}\`` : "(URL hidden)";
-    const titleText = s.title ? escapeCell(s.title) : "_(empty)_";
+    if (!s) return `| ${label} | n/a | n/a | n/a |`;
+    const urlText = showUrls ? `\`${escapePageText(redactUrlQuery(s.finalUrl))}\`` : "(URL hidden)";
     const bytesText = s.documentBytes !== null ? `${s.documentBytes} B` : "n/a";
-    return `| ${label} | ${s.status ?? "n/a"} | ${urlText} | ${bytesText} | ${titleText} |`;
+    return `| ${label} | ${s.status ?? "n/a"} | ${urlText} | ${bytesText} |`;
   };
   return [
     openTag,
     "<summary>Target health</summary>",
     "",
-    "| Side | HTTP status | Final URL | Document size | Title |",
-    "|---|---:|---|---:|---|",
+    "| Side | HTTP status | Final URL | Document size |",
+    "|---|---:|---|---:|",
     fmtSideRow("base", th.base),
     fmtSideRow("head", th.head),
     "",
@@ -44065,7 +44083,7 @@ function buildResourceDiffDetails(compare, showUrls) {
         requestLabel = `${r.method} ${extractPathOnly(r.url)}`;
       }
       lines.push(
-        `| \`${escapeCell(requestLabel)}\` | ${escapeCell(r.resourceType)} | ${r.label} | ${r.baseMedianKb.toFixed(1)} KB | ${r.headMedianKb.toFixed(1)} KB | ${sign}${r.deltaKb.toFixed(1)} KB |`
+        `| \`${escapePageText(requestLabel)}\` | ${escapePageText(r.resourceType)} | ${r.label} | ${r.baseMedianKb.toFixed(1)} KB | ${r.headMedianKb.toFixed(1)} KB | ${sign}${r.deltaKb.toFixed(1)} KB |`
       );
     }
   }
@@ -44112,7 +44130,7 @@ function buildInformationalDetails(compare, showUrls) {
     if (b.identities.length > 0 || h.identities.length > 0) {
       const fmtId = (id) => {
         const shouldHideOrigin = !showUrls || /https?:\/\/(?:base|head|probe)(?::\d+)?\//i.test(id);
-        return `\`${escapeCell(shouldHideOrigin ? redactLcpIdentity(id) : id)}\``;
+        return `\`${escapePageText(shouldHideOrigin ? redactLcpIdentity(id) : id)}\``;
       };
       parts.push("");
       parts.push(
@@ -44182,7 +44200,7 @@ function buildEnvironmentLine(compare, showUrls) {
   const headEff = medianEffectiveCpuSlowdown(compare.passes, "head");
   const replaced = compare.base.cpuThrottleRetryCount + compare.head.cpuThrottleRetryCount;
   const rawFallback = env.shapingFallbackReason ? showUrls ? env.shapingFallbackReason : redactUrlsInText(env.shapingFallbackReason) : null;
-  const fallbackNote = rawFallback ? ` Fallback reason: ${escapeCell(rawFallback)}.` : "";
+  const fallbackNote = rawFallback ? ` Fallback reason: ${escapePageText(rawFallback)}.` : "";
   const cpuDisplay = formatCpuModel(env.host.cpuModel);
   return `**Environment:** shaping=${shapingLabel} \xB7 CPU slowdown: requested \`${requested}\`, effective median base \`${baseEff}\`, head \`${headEff}\` \xB7 invalid passes replaced: \`${replaced}\` (base ${compare.base.cpuThrottleRetryCount}, head ${compare.head.cpuThrottleRetryCount}) \xB7 CPU: \`${escapeCell(cpuDisplay)}\` \xB7 preset: \`${escapeCell(env.preset.name)}\`.${fallbackNote}`;
 }
@@ -44301,7 +44319,7 @@ function renderComment(compare, options = {}) {
   const runContext = buildRunContextLine(compare, showUrls);
   const headlineBlock = [heading, runContext, subline].filter((s) => Boolean(s)).join("\n\n");
   const targetWarningBanner = !compare.targetHealth?.unmeasurable && compare.targetHealth?.warnings && compare.targetHealth.warnings.length > 0 ? compare.targetHealth.warnings.map(
-    (w) => `> **Target warning:** ${escapeCell(showUrls ? w : redactUrlsInText(w))}`
+    (w) => `> **Target warning:** ${escapePageText(showUrls ? w : redactUrlsInText(w))}`
   ).join("\n") : "";
   const verdictTable = buildVerdictTable(compare);
   const unverifiedBytesNote = buildUnverifiedBytesNote(compare, showUrls);
@@ -44320,7 +44338,7 @@ function renderComment(compare, options = {}) {
       `<summary>Warnings (${compare.warnings.length})</summary>`,
       "",
       ...compare.warnings.map(
-        (w) => `- ${escapeCell(showUrls ? w : redactUrlsInText(w))}`
+        (w) => `- ${escapePageText(showUrls ? w : redactUrlsInText(w))}`
       ),
       "",
       "</details>"
@@ -44445,12 +44463,41 @@ function redactSecrets(text, secrets = []) {
   );
   return out;
 }
+var MAX_RATE_LIMIT_RETRY_MS = 6e4;
 function getHttpStatus(error62) {
   if (typeof error62 === "object" && error62 !== null && "status" in error62) {
     const s = error62.status;
     return typeof s === "number" ? s : null;
   }
   return null;
+}
+function getRetryAfterMs(error62) {
+  if (typeof error62 === "object" && error62 !== null && "response" in error62) {
+    const resp = error62.response;
+    const raw = resp?.headers?.["retry-after"] ?? resp?.headers?.["Retry-After"];
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+      return Math.min(MAX_RATE_LIMIT_RETRY_MS, Math.round(raw * 1e3));
+    }
+    if (typeof raw === "string") {
+      const secs = Number(raw.trim());
+      if (Number.isFinite(secs) && secs > 0) {
+        return Math.min(MAX_RATE_LIMIT_RETRY_MS, Math.round(secs * 1e3));
+      }
+      const dateMs = Date.parse(raw);
+      if (Number.isFinite(dateMs)) {
+        return Math.min(MAX_RATE_LIMIT_RETRY_MS, Math.max(0, dateMs - Date.now()));
+      }
+    }
+  }
+  return 5e3;
+}
+function isRateLimitError(error62) {
+  const status = getHttpStatus(error62);
+  if (status === 429) return true;
+  if (status === 403 && error62 instanceof Error) {
+    return /secondary rate limit|rate limit/i.test(error62.message);
+  }
+  return false;
 }
 async function resolveOwnLogin(octokit, fallbackBotLogin) {
   if (octokit.rest.users?.getAuthenticated) {
@@ -44488,85 +44535,258 @@ async function upsertComment(params) {
       body: safeBody
     };
   }
-  try {
-    const ownLogin = (await resolveOwnLogin(
-      params.octokit,
-      params.botLogin ?? "github-actions[bot]"
-    )).toLowerCase();
-    let existingId = null;
-    const perPage = 100;
-    for (let page = 1; ; page += 1) {
-      const { data: data2 } = await params.octokit.rest.issues.listComments({
-        owner: params.owner,
-        repo: params.repo,
-        issue_number: params.issueNumber,
-        per_page: perPage,
-        page
-      });
-      for (const comment of data2) {
-        const hasMarker = typeof comment.body === "string" && comment.body.includes(REPORT_MARKER);
-        const authorLogin = (comment.user?.login ?? "").toLowerCase();
-        if (hasMarker && authorLogin === ownLogin) {
-          existingId = comment.id;
+  const sleepFn = params.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  let retriedRateLimit = false;
+  while (true) {
+    try {
+      const ownLogin = (await resolveOwnLogin(
+        params.octokit,
+        params.botLogin ?? "github-actions[bot]"
+      )).toLowerCase();
+      let existingId = null;
+      const perPage = 100;
+      for (let page = 1; ; page += 1) {
+        const { data: data2 } = await params.octokit.rest.issues.listComments({
+          owner: params.owner,
+          repo: params.repo,
+          issue_number: params.issueNumber,
+          per_page: perPage,
+          page
+        });
+        for (const comment of data2) {
+          const hasMarker = typeof comment.body === "string" && comment.body.includes(REPORT_MARKER);
+          const authorLogin = (comment.user?.login ?? "").toLowerCase();
+          if (hasMarker && authorLogin === ownLogin) {
+            existingId = comment.id;
+            break;
+          }
+        }
+        if (existingId !== null || data2.length < perPage) {
           break;
         }
       }
-      if (existingId !== null || data2.length < perPage) {
-        break;
+      if (existingId !== null) {
+        const { data: data2 } = await params.octokit.rest.issues.updateComment({
+          owner: params.owner,
+          repo: params.repo,
+          comment_id: existingId,
+          body: safeBody
+        });
+        log(
+          `Updated existing VitalTest comment ${data2.id} on ${params.owner}/${params.repo}#${params.issueNumber}.`
+        );
+        return {
+          action: "updated",
+          commentId: data2.id,
+          commentUrl: data2.html_url ?? null,
+          body: safeBody
+        };
       }
-    }
-    if (existingId !== null) {
-      const { data: data2 } = await params.octokit.rest.issues.updateComment({
+      const { data } = await params.octokit.rest.issues.createComment({
         owner: params.owner,
         repo: params.repo,
-        comment_id: existingId,
+        issue_number: params.issueNumber,
         body: safeBody
       });
       log(
-        `Updated existing VitalTest comment ${data2.id} on ${params.owner}/${params.repo}#${params.issueNumber}.`
+        `Created VitalTest comment ${data.id} on ${params.owner}/${params.repo}#${params.issueNumber}.`
       );
       return {
-        action: "updated",
-        commentId: data2.id,
-        commentUrl: data2.html_url ?? null,
+        action: "created",
+        commentId: data.id,
+        commentUrl: data.html_url ?? null,
         body: safeBody
       };
+    } catch (error62) {
+      const status = getHttpStatus(error62);
+      const rawMsg = error62 instanceof Error ? error62.message : String(error62);
+      const safeMsg = redactSecrets(rawMsg, secrets);
+      if (isRateLimitError(error62) && !retriedRateLimit) {
+        retriedRateLimit = true;
+        const waitMs = getRetryAfterMs(error62);
+        log(
+          `GitHub API rate limit (HTTP ${status ?? "unknown"}); retrying once after ${Math.round(waitMs / 1e3)}s.`
+        );
+        await sleepFn(waitMs);
+        continue;
+      }
+      if (status === 403 || status === 404 || status === 422 || status === 429 || isRateLimitError(error62)) {
+        const reason = `GitHub API returned ${status ?? "rate-limit"}. Falling back to job summary: ${safeMsg}`;
+        log(reason);
+        return {
+          action: "fallback-summary",
+          commentId: null,
+          commentUrl: null,
+          body: safeBody,
+          reason
+        };
+      }
+      throw new Error(safeMsg);
     }
-    const { data } = await params.octokit.rest.issues.createComment({
-      owner: params.owner,
-      repo: params.repo,
-      issue_number: params.issueNumber,
-      body: safeBody
-    });
-    log(
-      `Created VitalTest comment ${data.id} on ${params.owner}/${params.repo}#${params.issueNumber}.`
-    );
-    return {
-      action: "created",
-      commentId: data.id,
-      commentUrl: data.html_url ?? null,
-      body: safeBody
-    };
-  } catch (error62) {
-    const status = getHttpStatus(error62);
-    const rawMsg = error62 instanceof Error ? error62.message : String(error62);
-    const safeMsg = redactSecrets(rawMsg, secrets);
-    if (status === 403) {
-      const reason = `GitHub API returned 403 (likely a read-only fork PR token). Falling back to job summary: ${safeMsg}`;
-      log(reason);
-      return {
-        action: "fallback-summary",
-        commentId: null,
-        commentUrl: null,
-        body: safeBody,
-        reason
-      };
-    }
-    throw new Error(safeMsg);
   }
 }
 
+// src/ssrf.ts
+import { lookup } from "node:dns/promises";
+import { isIPv4, isIPv6 } from "node:net";
+var BLOCKED_METADATA_HOSTNAMES = /* @__PURE__ */ new Set([
+  "metadata.google.internal",
+  "metadata.goog",
+  "metadata.azure.internal",
+  "metadata.aws.internal",
+  "localhost",
+  "localhost.localdomain"
+]);
+function normalizeHostname(rawHostname) {
+  return rawHostname.trim().replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+}
+function isBlockedMetadataHostname(rawHostname) {
+  const host = normalizeHostname(rawHostname);
+  if (!host) return true;
+  if (BLOCKED_METADATA_HOSTNAMES.has(host)) return true;
+  if (host.endsWith(".localhost")) return true;
+  return false;
+}
+function parseIpv4Octets(ip) {
+  const parts = ip.split(".");
+  if (parts.length !== 4) return null;
+  const nums = [];
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return null;
+    const n = Number(p);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return [nums[0], nums[1], nums[2], nums[3]];
+}
+function isBlockedIpv4Octets(a, b, _c, _d) {
+  if (a === 0) return true;
+  if (a === 10) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a >= 224) return true;
+  return false;
+}
+function expandIpv6Groups(rawIp) {
+  let ip = rawIp.trim().toLowerCase();
+  const zoneIdx = ip.indexOf("%");
+  if (zoneIdx >= 0) {
+    ip = ip.slice(0, zoneIdx);
+  }
+  const lastColon = ip.lastIndexOf(":");
+  if (lastColon >= 0 && ip.includes(".")) {
+    const tail = ip.slice(lastColon + 1);
+    const octets = parseIpv4Octets(tail);
+    if (!octets) return null;
+    const g1 = (octets[0] << 8 | octets[1]).toString(16);
+    const g2 = (octets[2] << 8 | octets[3]).toString(16);
+    ip = `${ip.slice(0, lastColon + 1)}${g1}:${g2}`;
+  }
+  const halves = ip.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter(Boolean) : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && missing !== 0) return null;
+  if (halves.length === 2 && missing < 0) return null;
+  const full = halves.length === 2 ? [...left, ...Array(missing).fill("0"), ...right] : left;
+  if (full.length !== 8) return null;
+  const groups = [];
+  for (const g of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    groups.push(Number.parseInt(g, 16));
+  }
+  return groups;
+}
+function isBlockedIp(rawIp) {
+  const cleaned = normalizeHostname(rawIp);
+  if (!cleaned) return true;
+  if (isIPv4(cleaned)) {
+    const octets = parseIpv4Octets(cleaned);
+    return octets ? isBlockedIpv4Octets(...octets) : true;
+  }
+  const zoneStripped = cleaned.includes("%") ? cleaned.slice(0, cleaned.indexOf("%")) : cleaned;
+  if (isIPv6(zoneStripped)) {
+    const g = expandIpv6Groups(cleaned);
+    if (!g) return true;
+    const allZero = g.slice(0, 7).every((x) => x === 0);
+    if (allZero && (g[7] === 0 || g[7] === 1)) return true;
+    if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 65535) {
+      const a = g[6] >> 8 & 255;
+      const b = g[6] & 255;
+      const c = g[7] >> 8 & 255;
+      const d = g[7] & 255;
+      return isBlockedIpv4Octets(a, b, c, d);
+    }
+    if ((g[0] & 65024) === 64512) return true;
+    if ((g[0] & 65472) === 65152) return true;
+    if ((g[0] & 65280) === 65280) return true;
+    return false;
+  }
+  return false;
+}
+var defaultLookupAll = async (hostname3) => {
+  const res = await lookup(hostname3, { all: true, verbatim: true });
+  return res.map((r) => ({ address: r.address, family: r.family }));
+};
+async function validateTargetUrlWithDns(rawUrl, options = {}) {
+  if (options.allowPrivateTargets) {
+    return [];
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid target URL: "${rawUrl}".`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(
+      `Blocked target URL "${rawUrl}": only http:// and https:// are allowed.`
+    );
+  }
+  const host = normalizeHostname(parsed.hostname);
+  if (isBlockedMetadataHostname(host)) {
+    throw new Error(
+      `Blocked reserved/metadata target hostname "${host}" (set allow-private-targets: true only if you trust the target and runner).`
+    );
+  }
+  if (isIPv4(host) || isIPv6(host.includes("%") ? host.slice(0, host.indexOf("%")) : host)) {
+    if (isBlockedIp(host)) {
+      throw new Error(
+        `Blocked private/loopback/link-local target IP "${host}" (set allow-private-targets: true to override).`
+      );
+    }
+    return [host];
+  }
+  const lookupAll = options.lookupAll ?? defaultLookupAll;
+  let records;
+  try {
+    records = await lookupAll(host);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Failed to resolve DNS for target hostname "${host}": ${msg}`);
+  }
+  if (records.length === 0) {
+    throw new Error(`Target hostname "${host}" resolved to zero IP addresses.`);
+  }
+  const resolved = [];
+  for (const record2 of records) {
+    if (isBlockedIp(record2.address)) {
+      throw new Error(
+        `Blocked target "${host}": DNS resolved to private/loopback/link-local/metadata IP ${record2.address} (set allow-private-targets: true to override).`
+      );
+    }
+    resolved.push(record2.address);
+  }
+  return resolved;
+}
+
 // src/run-action.ts
+var ORPHAN_MAX_AGE_MS = 6 * 60 * 60 * 1e3;
+var LABEL_KEY = "vitaltest.run";
 var RUNNER_IMAGE = "vitaltest-runner:1.65.2";
 var DEFAULT_PRESET = "india-4g-p20";
 var PRESETS_REL_DIR = join("packages", "presets", "src", "presets");
@@ -44651,6 +44871,8 @@ var RawEnvSchema = external_exports.strictObject({
   maxMinutes: external_exports.coerce.number().finite().positive().max(240),
   headersRaw: external_exports.string().optional(),
   headerOriginsRaw: external_exports.string().optional(),
+  allowPrivateTargets: external_exports.boolean(),
+  showTitles: external_exports.boolean(),
   blockRequestsRaw: external_exports.string().optional(),
   blockDefaults: external_exports.boolean(),
   githubToken: external_exports.string().optional(),
@@ -44701,6 +44923,8 @@ function parseActionInputs(env) {
     maxMinutes: emptyToUndefined(env.INPUT_MAX_MINUTES) ?? String(DEFAULT_MAX_MINUTES),
     headersRaw: env.INPUT_HEADERS,
     headerOriginsRaw: emptyToUndefined(env.INPUT_HEADER_ORIGINS),
+    allowPrivateTargets: parseOptionalBool(env.INPUT_ALLOW_PRIVATE_TARGETS) ?? false,
+    showTitles: parseOptionalBool(env.INPUT_SHOW_TITLES) ?? false,
     blockRequestsRaw: env.INPUT_BLOCK_REQUESTS,
     blockDefaults: parseOptionalBool(env.INPUT_BLOCK_DEFAULTS) ?? true,
     githubToken: env.INPUT_GITHUB_TOKEN ?? env.GITHUB_TOKEN ?? "",
@@ -44750,6 +44974,11 @@ function parseActionInputs(env) {
   const effectivePreset = parsed.preset ?? (parsed.presetFile ? void 0 : DEFAULT_PRESET);
   const headers = parseMultilineHeaders(parsed.headersRaw);
   let headerOrigins;
+  if (Object.keys(headers).length > 0 && !parsed.headerOriginsRaw) {
+    throw new Error(
+      "header-origins is required when headers is set (no default origins are allowed for secret headers)."
+    );
+  }
   if (parsed.headerOriginsRaw) {
     headerOrigins = [
       ...new Set(
@@ -44778,6 +45007,8 @@ function parseActionInputs(env) {
       maxMinutes: parsed.maxMinutes,
       headers,
       headerOrigins,
+      allowPrivateTargets: parsed.allowPrivateTargets,
+      showTitles: parsed.showTitles,
       blockRequests: (parsed.blockRequestsRaw ?? "").split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0 && !line.startsWith("#")),
       blockDefaults: parsed.blockDefaults,
       githubToken: parsed.githubToken ?? "",
@@ -45035,33 +45266,85 @@ async function runActionOrchestrator(deps) {
   const publishReport = async (markdown) => {
     const safeMd = redactActionText(markdown, secretValues);
     writeSummary(safeMd);
-    if (!shouldComment) return null;
+    if (!shouldComment) return { commentUrl: null, commentStatus: "skipped" };
     if (!dryRun && (!repoSlug || !prNumber || !githubToken)) {
       log("Skipping PR comment: missing GITHUB_REPOSITORY, PR number, or token (summary written).");
-      return null;
+      return { commentUrl: null, commentStatus: "skipped" };
     }
     const [owner, repo] = (repoSlug || "owner/repo").split("/");
     const targetPr = prNumber ?? 0;
     const octokit = (deps.octokitFactory ?? ((token) => new Octokit2({ auth: token })))(githubToken);
-    const res = await upsertComment({
-      octokit,
-      owner,
-      repo,
-      issueNumber: targetPr,
-      body: safeMd,
-      dryRun,
-      secrets: secretValues,
-      logger: log
-    });
-    if (res.action === "fallback-summary") {
+    try {
+      const res = await upsertComment({
+        octokit,
+        owner,
+        repo,
+        issueNumber: targetPr,
+        body: safeMd,
+        dryRun,
+        secrets: secretValues,
+        logger: log
+      });
+      if (res.action === "fallback-summary") {
+        writeSummary(
+          `
+> _PR comment skipped (${escapePageText(res.reason ?? "GitHub API unavailable")}); report shown above in job summary._
+`
+        );
+        return { commentUrl: null, commentStatus: "fallback-summary" };
+      }
+      return { commentUrl: res.commentUrl, commentStatus: res.action };
+    } catch (postErr) {
+      const msg = postErr instanceof Error ? postErr.message : String(postErr);
+      log(`Failed to publish PR comment (summary written): ${msg}`);
       writeSummary(
         `
-> _PR comment skipped (403 on read-only/fork PR token); report shown above in job summary._
+> _PR comment failed (${escapePageText(redactActionText(msg, secretValues))}); report shown above in job summary._
 `
       );
-      return null;
+      return { commentUrl: null, commentStatus: "error" };
     }
-    return res.commentUrl;
+  };
+  const sweepStaleDockerResources = async () => {
+    const cutoffMs = nowFn() - ORPHAN_MAX_AGE_MS;
+    const psRes = await spawnFn("docker", [
+      "ps",
+      "-a",
+      "--filter",
+      `label=${LABEL_KEY}`,
+      "--format",
+      "{{.ID}}	{{.CreatedAt}}"
+    ]).catch(() => ({ status: 1, stdout: "", stderr: "" }));
+    if (psRes.status === 0 && psRes.stdout.trim()) {
+      for (const line of psRes.stdout.trim().split(/\r?\n/)) {
+        const [id, createdRaw] = line.split("	");
+        if (!id || !createdRaw) continue;
+        const createdMs = Date.parse(createdRaw.replace(" +0000 UTC", "Z"));
+        if (Number.isFinite(createdMs) && createdMs < cutoffMs) {
+          await spawnFn("docker", ["rm", "-f", id]).catch(() => {
+          });
+        }
+      }
+    }
+    const netRes = await spawnFn("docker", [
+      "network",
+      "ls",
+      "--filter",
+      `label=${LABEL_KEY}`,
+      "--format",
+      "{{.ID}}	{{.CreatedAt}}"
+    ]).catch(() => ({ status: 1, stdout: "", stderr: "" }));
+    if (netRes.status === 0 && netRes.stdout.trim()) {
+      for (const line of netRes.stdout.trim().split(/\r?\n/)) {
+        const [id, createdRaw] = line.split("	");
+        if (!id || !createdRaw) continue;
+        const createdMs = Date.parse(createdRaw.replace(" +0000 UTC", "Z"));
+        if (Number.isFinite(createdMs) && createdMs < cutoffMs) {
+          await spawnFn("docker", ["network", "rm", id]).catch(() => {
+          });
+        }
+      }
+    }
   };
   const cleanup = async () => {
     if (runnerStarted) {
@@ -45158,6 +45441,33 @@ async function runActionOrchestrator(deps) {
         );
       }
     }
+    if (inputs.mode === "url") {
+      await validateTargetUrlWithDns(inputs.baseUrl, {
+        allowPrivateTargets: inputs.allowPrivateTargets,
+        lookupAll: deps.dnsLookupAll
+      });
+      await validateTargetUrlWithDns(inputs.headUrl, {
+        allowPrivateTargets: inputs.allowPrivateTargets,
+        lookupAll: deps.dnsLookupAll
+      });
+    }
+    if (inputs.flow && inputs.mode === "url") {
+      const workspaceDir = emptyToUndefined(deps.env.GITHUB_WORKSPACE) ?? deps.cwd;
+      const flowAbs = resolveFlowPath(inputs.flow, workspaceDir);
+      const rawFlow = readFileSync(flowAbs, "utf8");
+      const rewrittenBase = JSON.parse(
+        rewriteFlowForTarget(rawFlow, new URL(inputs.baseUrl).origin)
+      );
+      for (const step of rewrittenBase.steps) {
+        if (step.type === "goto" && typeof step.url === "string") {
+          await validateTargetUrlWithDns(step.url, {
+            allowPrivateTargets: inputs.allowPrivateTargets,
+            lookupAll: deps.dnsLookupAll
+          });
+        }
+      }
+    }
+    await sweepStaleDockerResources();
     if (inputs.shaping === "auto" || inputs.shaping === "netem") {
       const netemCheck = await spawnFn("modprobe", ["sch_netem"]).catch(() => ({
         status: 1,
@@ -45228,7 +45538,13 @@ async function runActionOrchestrator(deps) {
     }
     assertWithinBudget("network");
     const tNet = nowFn();
-    const netRes = await spawnFn("docker", ["network", "create", networkName]);
+    const netRes = await spawnFn("docker", [
+      "network",
+      "create",
+      "--label",
+      `${LABEL_KEY}=${runId}`,
+      networkName
+    ]);
     phaseTimingsMs["network"] = nowFn() - tNet;
     if (netRes.status !== 0) {
       throw new Error(
@@ -45257,6 +45573,9 @@ async function runActionOrchestrator(deps) {
     const probeStartRes = await spawnFn("docker", [
       "run",
       "-d",
+      "--rm",
+      "--label",
+      `${LABEL_KEY}=${runId}`,
       "--name",
       probeContainer,
       "--network",
@@ -45297,6 +45616,9 @@ async function runActionOrchestrator(deps) {
         const res = await spawnFn("docker", [
           "run",
           "-d",
+          "--rm",
+          "--label",
+          `${LABEL_KEY}=${runId}`,
           "--name",
           name,
           "--network",
@@ -45343,6 +45665,9 @@ async function runActionOrchestrator(deps) {
     );
     const dockerArgs = [
       "run",
+      "--rm",
+      "--label",
+      `${LABEL_KEY}=${runId}`,
       "--name",
       runnerContainer,
       "--init",
@@ -45364,6 +45689,12 @@ async function runActionOrchestrator(deps) {
       "-e",
       `VITALTEST_PROBE_URL=${sidecarProbeUrl}`
     ];
+    if (inputs.allowPrivateTargets || inputs.mode === "static") {
+      dockerArgs.push("-e", "VITALTEST_ALLOW_PRIVATE_TARGETS=true");
+    }
+    if (inputs.showTitles) {
+      dockerArgs.push("-e", "VITALTEST_SHOW_TITLES=true");
+    }
     if (inputs.mode === "static") {
       const shortSha = (ref) => ref && /^[0-9a-f]{7,40}$/i.test(ref.trim()) ? ref.trim().slice(0, 7) : ref?.trim();
       const baseShort = shortSha(inputs.baseRef);
@@ -45492,9 +45823,25 @@ async function runActionOrchestrator(deps) {
     writeFileSync(join(outDir, "comment.md"), markdown, "utf8");
     phaseTimingsMs["render"] = nowFn() - tRender;
     phaseTimingsMs["total"] = nowFn() - startWallMs;
-    const commentUrl = await publishReport(markdown);
+    const { commentUrl, commentStatus } = await publishReport(markdown);
+    if (inputs.showTitles && compare.targetHealth) {
+      const bTitle = compare.targetHealth.base?.title;
+      const hTitle = compare.targetHealth.head?.title;
+      if (bTitle || hTitle) {
+        writeSummary(
+          [
+            "",
+            "**Document titles (step summary only, truncated to 80 chars):**",
+            bTitle ? `- Base: ${escapePageText(bTitle, 80)}` : "",
+            hTitle ? `- Head: ${escapePageText(hTitle, 80)}` : "",
+            ""
+          ].filter((l) => l !== "").join("\n")
+        );
+      }
+    }
     writeSummary(formatPhaseTimingsSummary(phaseTimingsMs));
     setOutput2("verdict", compare.overallVerdict);
+    setOutput2("comment-status", commentStatus);
     if (commentUrl) setOutput2("comment-url", commentUrl);
     return {
       exitCode: 0,
@@ -45509,14 +45856,10 @@ async function runActionOrchestrator(deps) {
     const safeError = redactActionText(rawMsg, secretValues);
     phaseTimingsMs["total"] = nowFn() - startWallMs;
     writeFileSync(join(outDir, "comment.md"), neutralMd, "utf8");
-    const commentUrl = await publishReport(neutralMd).catch((postErr) => {
-      log(
-        `Failed to publish error comment: ${postErr instanceof Error ? postErr.message : String(postErr)}`
-      );
-      return null;
-    });
+    const { commentUrl, commentStatus } = await publishReport(neutralMd);
     writeSummary(formatPhaseTimingsSummary(phaseTimingsMs));
     setOutput2("verdict", "ERROR");
+    setOutput2("comment-status", commentStatus);
     if (commentUrl) setOutput2("comment-url", commentUrl);
     return {
       exitCode: 0,

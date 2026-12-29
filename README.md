@@ -28,6 +28,8 @@ jobs:
 
 `preset` is optional and defaults to `india-4g-p20` when neither `preset` nor `preset-file` is provided. `flow` is also optional (when omitted, VitalTest runs a one-step page load) and resolves relative to the caller repository (`GITHUB_WORKSPACE`).
 
+> **Security (`SEC-05`):** Always trigger VitalTest with `on: pull_request` (or a vetted `deployment_status` workflow), **never** `on: pull_request_target` with untrusted PR code or PR-controlled inputs.
+
 For static sites, check out base and head into separate folders and pass `base-dir` / `head-dir` instead of URLs (see [`.github/workflows/demo-pr.yml`](./.github/workflows/demo-pr.yml)).
 
 ## Presets
@@ -81,7 +83,7 @@ Any field marked `"basis": "data"` must provide a non-empty `source`. A preset i
 
 ## Example PR comment
 
-Captured verbatim from a real Docker + `tc netem` static-mode run (`apps/action/fixtures/static-hero-regression.md`):
+Captured from a pre-`v0.2.0` Docker + `tc netem` static-mode fixture run (`apps/action/fixtures/static-hero-regression.md`, preset `c1-rate-latency`). Current `india-4g-*` presets display per-field **data** vs **assumption** provenance lines and the verbatim TRAI attribution in the footer:
 
 <details open>
 <summary><strong>Rendered PR comment preview</strong></summary>
@@ -205,7 +207,9 @@ Does **not** emulate real Android device thermal throttling or OEM memory killer
 | `pairs` | No | `3` | Initial number of alternating ABBA pairs (default 3). |
 | `shaping` | No | `auto` | Shaping mode: auto \| netem \| cdp \| none. |
 | `headers` | No | _(empty)_ | Multiline secret HTTP headers ('Name: value'), applied only to header-origins. |
-| `header-origins` | No | _(empty)_ | Comma-separated http(s) origins allowed to receive headers (default: base and head origins only). |
+| `header-origins` | No | _(empty)_ | Comma-separated http(s) origins allowed to receive headers (**required** when `headers` is set; no default origins are allowed for secret headers). |
+| `allow-private-targets` | No | `false` | Allow targeting private, loopback, link-local, or cloud-metadata IP ranges (`true`/`false`; only enable for trusted internal targets). |
+| `show-titles` | No | `false` | Show truncated (80-char), escaped document titles in the job step summary only (never in PR comments). |
 | `block-requests` | No | _(empty)_ | Optional multiline URL glob patterns to block on both sides before navigation (in addition to built-in defaults unless `block-defaults` is `false`). |
 | `block-defaults` | No | `true` | Whether to enable verified built-in preview-platform request blocking patterns (`true`/`false`). |
 | `github-token` | No | `${{ github.token }}` | GitHub token used to upsert the advisory PR comment. |
@@ -224,6 +228,7 @@ Does **not** emulate real Android device thermal throttling or OEM memory killer
 |---|---|
 | `verdict` | `UNCHANGED`, `REGRESSION`, `IMPROVEMENT`, `UNCONFIRMED`, `INCONCLUSIVE`, `UNMEASURABLE`, `RESILIENCE_ONLY`, or `ERROR`. |
 | `comment-url` | URL of the created/updated PR comment, if posted. |
+| `comment-status` | Status of PR comment publishing (`created`, `updated`, `fallback-summary`, `skipped`, `dry-run`, or `error`). |
 
 ## Integrations
 
@@ -246,7 +251,7 @@ In URL mode (`base-url` + `head-url`), `base-url` measures the **live site as se
 
 GitHub's [`deployment_status` event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#deployment_status) fires when a deployment changes state. Per [Vercel for GitHub docs](https://vercel.com/docs/git/vercel-for-github), Vercel emits `deployment_status` events with the deployment URL in `github.event.deployment_status.target_url` and the deployed commit SHA in `github.event.deployment.sha`.
 
-> **Note:** Netlify Deploy Preview `deployment_status` payloads are **unverified** in this repository—inspect `github.event` once in your own repo before relying on `target_url` for Netlify.
+> **Note:** Netlify Deploy Preview `deployment_status` payloads are **unverified** in this repository—inspect `github.event` once in your own repo before relying on `target_url` for Netlify. Always validate `target_url` against an explicit hostname allowlist before passing it to `head-url`.
 
 ```yaml
 on: deployment_status
@@ -262,22 +267,29 @@ jobs:
       - id: find_pr
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           COMMIT_SHA: ${{ github.event.deployment.sha }}
+          TARGET_URL: ${{ github.event.deployment_status.target_url }}
         run: |
-          PR_NUMBER="$(gh api "repos/${{ github.repository }}/commits/${COMMIT_SHA}/pulls" --jq '.[0].number // empty')"
+          if ! printf '%s' "$TARGET_URL" | grep -Eq '^https://[a-zA-Z0-9-]+\.vercel\.app(/|$)'; then
+            echo "Rejected unexpected deployment target_url host" >&2
+            exit 1
+          fi
+          PR_NUMBER="$(gh api "repos/${REPO}/commits/${COMMIT_SHA}/pulls" --jq '.[0].number // empty')"
           echo "pr=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "url=${TARGET_URL}" >> "$GITHUB_OUTPUT"
       - uses: vitaltest-gh/VitalTest/apps/action@<vitaltest-commit-sha>
         if: steps.find_pr.outputs.pr != ''
         with:
           base-url: https://prod.example.com/
-          head-url: ${{ github.event.deployment_status.target_url }}
+          head-url: ${{ steps.find_pr.outputs.url }}
           head-ref: ${{ github.event.deployment.sha }}
           flow: flows/critical.json
 ```
 
 #### Fallback: polling the `vercel[bot]` PR comment
 
-Some Vercel setups do not emit GitHub Deployments API (`deployment_status`) events and instead post the preview URL in a PR comment authored by `vercel[bot]`. In a `pull_request` workflow, you can poll the PR comments until `vercel[bot]` posts a `.vercel.app` URL (unverified on your specific Vercel project settings):
+Some Vercel setups do not emit GitHub Deployments API (`deployment_status`) events and instead post the preview URL in a PR comment authored by `vercel[bot]`. In a `pull_request` workflow, filter on **both** `user.login` **and** `user.type == "Bot"`, validate the extracted URL against your host allowlist, and pass values via `env:` only (**unverified** on your specific Vercel project settings):
 
 ```yaml
 - id: vercel_preview
@@ -287,8 +299,8 @@ Some Vercel setups do not emit GitHub Deployments API (`deployment_status`) even
     PR: ${{ github.event.pull_request.number }}
   run: |
     for i in $(seq 1 24); do
-      URL="$(gh api "repos/${REPO}/issues/${PR}/comments" --jq '[.[] | select(.user.login == "vercel[bot]") | .body] | last // empty' | grep -oE 'https://[a-zA-Z0-9-]+\.vercel\.app' | head -n 1 || true)"
-      if [ -n "$URL" ]; then
+      URL="$(gh api "repos/${REPO}/issues/${PR}/comments" --jq '[.[] | select(.user.login == "vercel[bot]" and .user.type == "Bot") | .body] | last // empty' | grep -oE 'https://[a-zA-Z0-9-]+\.vercel\.app' | head -n 1 || true)"
+      if [ -n "$URL" ] && printf '%s' "$URL" | grep -Eq '^https://[a-zA-Z0-9-]+\.vercel\.app$'; then
         echo "url=${URL}" >> "$GITHUB_OUTPUT"
         exit 0
       fi

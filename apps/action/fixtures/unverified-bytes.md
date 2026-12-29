@@ -59,7 +59,7 @@ No metric crossed its flag rule.
 <summary>Warnings (2)</summary>
 
 - Preset "c1-rate-latency" uses unverified placeholder values (provenance.verified=false).
-- base attempt 1 (initial): TRANSFER MISMATCH (totalTransferredKb UNVERIFIED): CDP=103.30 KB vs HAR=92.40 KB (diff=10.55% > 5.0% tolerance, unmeasured=1).
+- base attempt 1 (initial): TRANSFER MISMATCH (totalTransferredKb UNVERIFIED): CDP=103.30 KB vs HAR=92.40 KB (diff=10.55% &gt; 5.0% tolerance, unmeasured=1).
 
 </details>
 

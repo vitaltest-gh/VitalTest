@@ -118,7 +118,8 @@ describe("targetHealth", () => {
       head: healthySide({ title: "Sign in to Continue", status: 200, documentBytes: 900 }),
     });
     expect(res.unmeasurable).toBe(false);
-    expect(res.warnings.some((w) => w.includes("Sign in to Continue"))).toBe(true);
+    expect(res.warnings.some((w) => w.includes("auth/access wall"))).toBe(true);
     expect(res.warnings.some((w) => w.includes("titles differ"))).toBe(true);
+    expect(res.warnings.some((w) => w.includes("Sign in to Continue"))).toBe(false);
   });
 });

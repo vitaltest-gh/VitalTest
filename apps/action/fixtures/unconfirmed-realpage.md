@@ -55,7 +55,7 @@ Advisory only — extra confirmation passes were run and the distributions still
 <summary>Warnings (2)</summary>
 
 - Preset "c1-rate-latency" uses unverified placeholder values (provenance.verified=false).
-- Shaping probe RTT (325.2 ms) differs from preset rttMs (150 ms) by 175.2 ms (116.8%, > max(25%, 10 ms) = 37.5 ms tolerance).
+- Shaping probe RTT (325.2 ms) differs from preset rttMs (150 ms) by 175.2 ms (116.8%, &gt; max(25%, 10 ms) = 37.5 ms tolerance).
 
 </details>
 

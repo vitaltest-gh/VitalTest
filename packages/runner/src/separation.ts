@@ -2,18 +2,19 @@
  * Two-sided rank-based Mann-Whitney U test on midranks (pure, zero dependencies).
  *
  * Tie handling:
- * - For `nBase + nHead <= 20`, computes the EXACT conditional permutation p-value
+ * - For `nBase + nHead <= 40`, computes the EXACT conditional permutation p-value
  *   over all C(N, nBase) assignments of the observed pooled midranks. Because every
  *   midrank is either an integer or half-integer, multiplying midranks by 2 gives
  *   exact integers and lets dynamic programming count exact subset-sum frequencies
- *   with zero floating-point error (including arbitrary ties).
- * - For `nBase + nHead > 20`, uses the continuity-corrected normal approximation
+ *   with zero floating-point error (including arbitrary ties). Benchmarked on Linux VM:
+ *   N=40 (20v20) completes in ~11.6 ms (no ties) / ~0.9 ms (2-way ties).
+ * - For `nBase + nHead > 40`, uses the continuity-corrected normal approximation
  *   with the standard tie-correction variance term:
  *     var(U) = (n1 * n2 / 12) * ((N + 1) - sum(t_k^3 - t_k) / (N * (N - 1))).
  *   If all pooled values are identical (var === 0), returns p = 1.
  */
 
-export const EXACT_PERMUTATION_MAX_N = 20;
+export const EXACT_PERMUTATION_MAX_N = 40;
 
 export interface MannWhitneyResult {
   nBase: number;

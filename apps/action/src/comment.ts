@@ -50,6 +50,8 @@ export interface UpsertCommentParams {
   /** Known secret strings (e.g. GITHUB_TOKEN) redacted from all logs, errors, and comment output. */
   secrets?: readonly string[];
   logger?: (line: string) => void;
+  /** Optional sleep override for testing 429 Retry-After backoff without real waits. */
+  sleepFn?: (ms: number) => Promise<void>;
 }
 
 export interface UpsertCommentResult {
@@ -81,12 +83,44 @@ export function redactSecrets(
   return out;
 }
 
+const MAX_RATE_LIMIT_RETRY_MS = 60_000;
+
 function getHttpStatus(error: unknown): number | null {
   if (typeof error === "object" && error !== null && "status" in error) {
     const s = (error as { status?: unknown }).status;
     return typeof s === "number" ? s : null;
   }
   return null;
+}
+
+function getRetryAfterMs(error: unknown): number {
+  if (typeof error === "object" && error !== null && "response" in error) {
+    const resp = (error as { response?: { headers?: Record<string, unknown> } }).response;
+    const raw = resp?.headers?.["retry-after"] ?? resp?.headers?.["Retry-After"];
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+      return Math.min(MAX_RATE_LIMIT_RETRY_MS, Math.round(raw * 1000));
+    }
+    if (typeof raw === "string") {
+      const secs = Number(raw.trim());
+      if (Number.isFinite(secs) && secs > 0) {
+        return Math.min(MAX_RATE_LIMIT_RETRY_MS, Math.round(secs * 1000));
+      }
+      const dateMs = Date.parse(raw);
+      if (Number.isFinite(dateMs)) {
+        return Math.min(MAX_RATE_LIMIT_RETRY_MS, Math.max(0, dateMs - Date.now()));
+      }
+    }
+  }
+  return 5_000;
+}
+
+function isRateLimitError(error: unknown): boolean {
+  const status = getHttpStatus(error);
+  if (status === 429) return true;
+  if (status === 403 && error instanceof Error) {
+    return /secondary rate limit|rate limit/i.test(error.message);
+  }
+  return false;
 }
 
 async function resolveOwnLogin(
@@ -134,89 +168,104 @@ export async function upsertComment(
     };
   }
 
-  try {
-    const ownLogin = (
-      await resolveOwnLogin(
-        params.octokit,
-        params.botLogin ?? "github-actions[bot]"
-      )
-    ).toLowerCase();
+  const sleepFn =
+    params.sleepFn ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
-    // Paginate through all PR comments; only edit a comment authored by our own identity.
-    let existingId: number | null = null;
-    const perPage = 100;
-    for (let page = 1; ; page += 1) {
-      const { data } = await params.octokit.rest.issues.listComments({
-        owner: params.owner,
-        repo: params.repo,
-        issue_number: params.issueNumber,
-        per_page: perPage,
-        page,
-      });
+  let retriedRateLimit = false;
+  while (true) {
+    try {
+      const ownLogin = (
+        await resolveOwnLogin(
+          params.octokit,
+          params.botLogin ?? "github-actions[bot]"
+        )
+      ).toLowerCase();
 
-      for (const comment of data) {
-        const hasMarker =
-          typeof comment.body === "string" &&
-          comment.body.includes(REPORT_MARKER);
-        const authorLogin = (comment.user?.login ?? "").toLowerCase();
-        if (hasMarker && authorLogin === ownLogin) {
-          existingId = comment.id;
+      // Paginate through all PR comments; only edit a comment authored by our own identity.
+      let existingId: number | null = null;
+      const perPage = 100;
+      for (let page = 1; ; page += 1) {
+        const { data } = await params.octokit.rest.issues.listComments({
+          owner: params.owner,
+          repo: params.repo,
+          issue_number: params.issueNumber,
+          per_page: perPage,
+          page,
+        });
+
+        for (const comment of data) {
+          const hasMarker =
+            typeof comment.body === "string" &&
+            comment.body.includes(REPORT_MARKER);
+          const authorLogin = (comment.user?.login ?? "").toLowerCase();
+          if (hasMarker && authorLogin === ownLogin) {
+            existingId = comment.id;
+            break;
+          }
+        }
+        if (existingId !== null || data.length < perPage) {
           break;
         }
       }
-      if (existingId !== null || data.length < perPage) {
-        break;
-      }
-    }
 
-    if (existingId !== null) {
-      const { data } = await params.octokit.rest.issues.updateComment({
+      if (existingId !== null) {
+        const { data } = await params.octokit.rest.issues.updateComment({
+          owner: params.owner,
+          repo: params.repo,
+          comment_id: existingId,
+          body: safeBody,
+        });
+        log(
+          `Updated existing VitalTest comment ${data.id} on ${params.owner}/${params.repo}#${params.issueNumber}.`
+        );
+        return {
+          action: "updated",
+          commentId: data.id,
+          commentUrl: data.html_url ?? null,
+          body: safeBody,
+        };
+      }
+
+      const { data } = await params.octokit.rest.issues.createComment({
         owner: params.owner,
         repo: params.repo,
-        comment_id: existingId,
+        issue_number: params.issueNumber,
         body: safeBody,
       });
       log(
-        `Updated existing VitalTest comment ${data.id} on ${params.owner}/${params.repo}#${params.issueNumber}.`
+        `Created VitalTest comment ${data.id} on ${params.owner}/${params.repo}#${params.issueNumber}.`
       );
       return {
-        action: "updated",
+        action: "created",
         commentId: data.id,
         commentUrl: data.html_url ?? null,
         body: safeBody,
       };
+    } catch (error) {
+      const status = getHttpStatus(error);
+      const rawMsg = error instanceof Error ? error.message : String(error);
+      const safeMsg = redactSecrets(rawMsg, secrets);
+      if (isRateLimitError(error) && !retriedRateLimit) {
+        retriedRateLimit = true;
+        const waitMs = getRetryAfterMs(error);
+        log(
+          `GitHub API rate limit (HTTP ${status ?? "unknown"}); retrying once after ${Math.round(waitMs / 1000)}s.`
+        );
+        await sleepFn(waitMs);
+        continue;
+      }
+      if (status === 403 || status === 404 || status === 422 || status === 429 || isRateLimitError(error)) {
+        const reason = `GitHub API returned ${status ?? "rate-limit"}. Falling back to job summary: ${safeMsg}`;
+        log(reason);
+        return {
+          action: "fallback-summary",
+          commentId: null,
+          commentUrl: null,
+          body: safeBody,
+          reason,
+        };
+      }
+      throw new Error(safeMsg);
     }
-
-    const { data } = await params.octokit.rest.issues.createComment({
-      owner: params.owner,
-      repo: params.repo,
-      issue_number: params.issueNumber,
-      body: safeBody,
-    });
-    log(
-      `Created VitalTest comment ${data.id} on ${params.owner}/${params.repo}#${params.issueNumber}.`
-    );
-    return {
-      action: "created",
-      commentId: data.id,
-      commentUrl: data.html_url ?? null,
-      body: safeBody,
-    };
-  } catch (error) {
-    const status = getHttpStatus(error);
-    const rawMsg = error instanceof Error ? error.message : String(error);
-    const safeMsg = redactSecrets(rawMsg, secrets);
-    if (status === 403) {
-      const reason = `GitHub API returned 403 (likely a read-only fork PR token). Falling back to job summary: ${safeMsg}`;
-      log(reason);
-      return {
-        action: "fallback-summary",
-        commentId: null,
-        commentUrl: null,
-        body: safeBody,
-        reason,
-      };
-    }
-    throw new Error(safeMsg);
   }
 }

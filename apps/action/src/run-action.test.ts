@@ -121,6 +121,7 @@ describe("runActionOrchestrator (mock process runner)", () => {
         INPUT_HEAD_DIR: headDir,
         INPUT_PRESET_FILE: "fixtures/presets/flake/c1-rate-latency.json",
         INPUT_HEADERS: `X-Stage-Secret: ${headerSecret}`,
+        INPUT_HEADER_ORIGINS: "http://base:8080,http://head:8080",
         INPUT_GITHUB_TOKEN: ghToken,
         INPUT_PR_NUMBER: "1",
         GITHUB_REPOSITORY: "org/repo",
@@ -214,6 +215,7 @@ describe("runActionOrchestrator (mock process runner)", () => {
       setOutput: () => {},
       logger: () => {},
       runId: "fail1",
+      dnsLookupAll: async () => [{ address: "93.184.216.34", family: 4 }],
     });
 
     expect(res.exitCode).toBe(0);
@@ -349,6 +351,7 @@ describe("runActionOrchestrator (mock process runner)", () => {
       setOutput: () => {},
       logger: () => {},
       runId: "timeout1",
+      dnsLookupAll: async () => [{ address: "93.184.216.34", family: 4 }],
     });
 
     expect(res.exitCode).toBe(0);
@@ -401,6 +404,7 @@ describe("runActionOrchestrator (mock process runner)", () => {
       setOutput: () => {},
       logger: () => {},
       runId: "pin1",
+      dnsLookupAll: async () => [{ address: "93.184.216.34", family: 4 }],
     });
 
     expect(res.exitCode).toBe(0);
@@ -585,5 +589,191 @@ describe("runActionOrchestrator (mock process runner)", () => {
     });
     expect(explicitBase.inputs.baseRef).toBe("cccccccccccccccccccccccccccccccccccccccc");
     expect(explicitBase.inputs.blockDefaults).toBe(true);
+  });
+});
+
+describe("Step 2.4b orchestrator hardening", () => {
+  it("requires header-origins whenever headers is non-empty (no default origins)", () => {
+    expect(() =>
+      parseActionInputs({
+        INPUT_BASE_URL: "https://base.example/",
+        INPUT_HEAD_URL: "https://head.example/",
+        INPUT_PRESET: "india-4g-p20",
+        INPUT_HEADERS: "Authorization: Bearer abc123",
+      })
+    ).toThrow(/header-origins.*required/i);
+
+    const ok = parseActionInputs({
+      INPUT_BASE_URL: "https://base.example/",
+      INPUT_HEAD_URL: "https://head.example/",
+      INPUT_PRESET: "india-4g-p20",
+      INPUT_HEADERS: "Authorization: Bearer abc123",
+      INPUT_HEADER_ORIGINS: "https://head.example",
+    });
+    expect(ok.inputs.headerOrigins).toEqual(["https://head.example"]);
+  });
+
+  it("defaults show-titles to false and allow-private-targets to false", () => {
+    const parsed = parseActionInputs({
+      INPUT_BASE_URL: "https://base.example/",
+      INPUT_HEAD_URL: "https://head.example/",
+      INPUT_PRESET: "india-4g-p20",
+    });
+    expect(parsed.inputs.showTitles).toBe(false);
+    expect(parsed.inputs.allowPrivateTargets).toBe(false);
+  });
+
+  it("SEC-01: rejects metadata/private target URLs before launching Docker containers", async () => {
+    const cwd = makeTempDir("vt-act-ssrf-");
+    const outDir = join(cwd, "out");
+    const dockerCalls: string[] = [];
+    const spawnFn: SpawnFn = async (cmd, args) => {
+      if (cmd === "docker") dockerCalls.push(args.join(" "));
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const res = await runActionOrchestrator({
+      env: {
+        INPUT_BASE_URL: "http://169.254.169.254/latest/meta-data/",
+        INPUT_HEAD_URL: "https://example.com/",
+        INPUT_PRESET: "india-4g-p20",
+        VITALTEST_DRY_RUN: "true",
+      },
+      cwd,
+      actionRoot: resolve(import.meta.dirname, "../../.."),
+      outDir,
+      spawnFn,
+      maskSecret: () => {},
+      writeSummary: () => {},
+      setOutput: () => {},
+      logger: () => {},
+      runId: "ssrf1",
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.verdict).toBe("ERROR");
+    expect(res.markdown).toMatch(/blocked|private|link-local|metadata|reserved/i);
+    expect(dockerCalls.some((c) => c.startsWith("run "))).toBe(false);
+  });
+
+  it("FM-01: keeps comparison verdict and sets comment-status=fallback-summary on 404/429", async () => {
+    const cwd = makeTempDir("vt-act-fm01-");
+    const outDir = join(cwd, "out");
+    const sampleCompare = readFileSync(
+      resolve(import.meta.dirname, "../fixtures/unchanged.json"),
+      "utf8"
+    );
+    const outputs: Record<string, string> = {};
+    const summaries: string[] = [];
+    const spawnFn: SpawnFn = async (cmd, args) => {
+      if (cmd === "docker" && args[0] === "run" && args.includes("compare")) {
+        writeFileSync(join(outDir, "compare.json"), sampleCompare, "utf8");
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const octokit: OctokitLike = {
+      rest: {
+        users: { getAuthenticated: async () => ({ data: { login: "vitaltest-bot" } }) },
+        issues: {
+          listComments: async () => ({ data: [] }),
+          createComment: async () => {
+            throw Object.assign(new Error("Not Found"), { status: 404 });
+          },
+          updateComment: async () => ({ data: { id: 1 } }),
+        },
+      },
+    };
+    const res = await runActionOrchestrator({
+      env: {
+        INPUT_BASE_URL: "https://base.example/",
+        INPUT_HEAD_URL: "https://head.example/",
+        INPUT_PRESET_FILE: "fixtures/presets/flake/c1-rate-latency.json",
+        INPUT_GITHUB_TOKEN: "tok_404",
+        INPUT_PR_NUMBER: "3",
+        GITHUB_REPOSITORY: "org/repo",
+      },
+      cwd,
+      actionRoot: resolve(import.meta.dirname, "../../.."),
+      outDir,
+      spawnFn,
+      octokitFactory: () => octokit,
+      maskSecret: () => {},
+      writeSummary: (md) => summaries.push(md),
+      setOutput: (k, v) => {
+        outputs[k] = v;
+      },
+      logger: () => {},
+      runId: "fm01test",
+      dnsLookupAll: async () => [{ address: "93.184.216.34", family: 4 }],
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.verdict).toBe("UNCHANGED");
+    expect(outputs["verdict"]).toBe("UNCHANGED");
+    expect(outputs["comment-status"]).toBe("fallback-summary");
+    expect(summaries.join("\n")).toContain("404");
+  });
+
+  it("FM-02: adds --rm and vitaltest.run label to all containers/network and sweeps stale (>6h) orphans", async () => {
+    const cwd = makeTempDir("vt-act-fm02-");
+    const baseDir = join(cwd, "base");
+    const headDir = join(cwd, "head");
+    const outDir = join(cwd, "out");
+    mkdirSync(baseDir, { recursive: true });
+    mkdirSync(headDir, { recursive: true });
+    writeFileSync(join(baseDir, "index.html"), "<h1>b</h1>");
+    writeFileSync(join(headDir, "index.html"), "<h1>h</h1>");
+    const sampleCompare = readFileSync(
+      resolve(import.meta.dirname, "../fixtures/unchanged.json"),
+      "utf8"
+    );
+    const fixedNow = Date.parse("2026-12-30T12:00:00Z");
+    const calls: string[][] = [];
+    const spawnFn: SpawnFn = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (cmd === "docker" && args[0] === "ps") {
+        return {
+          status: 0,
+          stdout: "old-cid\t2026-12-30T05:00:00Z\nnew-cid\t2026-12-30T11:00:00Z\n",
+          stderr: "",
+        };
+      }
+      if (cmd === "docker" && args[0] === "network" && args[1] === "ls") {
+        return { status: 0, stdout: "old-net\t2026-12-30T04:00:00Z\nnew-net\t2026-12-30T11:30:00Z\n", stderr: "" };
+      }
+      if (cmd === "docker" && args[0] === "run" && args.includes("compare")) {
+        writeFileSync(join(outDir, "compare.json"), sampleCompare, "utf8");
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const res = await runActionOrchestrator({
+      env: {
+        INPUT_BASE_DIR: baseDir,
+        INPUT_HEAD_DIR: headDir,
+        INPUT_PRESET_FILE: "fixtures/presets/flake/c1-rate-latency.json",
+        VITALTEST_DRY_RUN: "true",
+      },
+      cwd,
+      actionRoot: resolve(import.meta.dirname, "../../.."),
+      outDir,
+      spawnFn,
+      nowFn: () => fixedNow,
+      maskSecret: () => {},
+      writeSummary: () => {},
+      setOutput: () => {},
+      logger: () => {},
+      runId: "fm02test",
+    });
+    expect(res.exitCode).toBe(0);
+    const runCmds = calls.filter((c) => c[0] === "docker" && c[1] === "run");
+    expect(runCmds.length).toBeGreaterThanOrEqual(3);
+    for (const c of runCmds) {
+      expect(c).toContain("--rm");
+      expect(c.join(" ")).toContain("--label vitaltest.run=fm02test");
+    }
+    const netCreate = calls.find((c) => c[0] === "docker" && c[1] === "network" && c[2] === "create");
+    expect(netCreate?.join(" ")).toContain("--label vitaltest.run=fm02test");
+    // Swept stale (>6h) container and network, left recent ones alone.
+    expect(calls.some((c) => c.join(" ") === "docker rm -f old-cid")).toBe(true);
+    expect(calls.some((c) => c.join(" ") === "docker rm -f new-cid")).toBe(false);
+    expect(calls.some((c) => c.join(" ") === "docker network rm old-net")).toBe(true);
+    expect(calls.some((c) => c.join(" ") === "docker network rm new-net")).toBe(false);
   });
 });

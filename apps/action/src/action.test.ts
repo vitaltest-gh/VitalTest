@@ -678,7 +678,9 @@ describe("renderComment honesty rules & golden files (6 fixtures)", () => {
     expect(md).toContain("No verdict (unmeasurable)");
     expect(md).not.toContain("No significant change");
     expect(md).toContain("<details open>\n<summary>Target health</summary>");
-    expect(md).toContain("Login – Vercel");
+    // SEC-02: document titles are omitted from PR comments (summary only when show-titles=true).
+    expect(md).not.toContain("Login – Vercel");
+    expect(md).not.toContain("| Document size | Title |");
   });
 
   it("renders non-blocking warning for auth wall served with HTTP 200", () => {
@@ -687,8 +689,8 @@ describe("renderComment honesty rules & golden files (6 fixtures)", () => {
       unmeasurable: false,
       reasons: [],
       warnings: [
-        'head page title looks like an auth/access wall: "Sign in" (HTTP 200, final URL: https://preview.example/).',
-        'Document titles differ between base ("Demo Store") and head ("Sign in").',
+        "head page title looks like an auth/access wall (HTTP 200, final URL: https://preview.example/).",
+        "Document titles differ between base and head.",
       ],
       base: {
         requestedUrl: "https://prod.example/",
@@ -713,8 +715,12 @@ describe("renderComment honesty rules & golden files (6 fixtures)", () => {
     assertHonestyRules(md, "auth-wall-200");
     expect(md).toContain("## VitalTest: No significant change detected");
     expect(md).toContain("> **Target warning:**");
-    expect(md).toContain("Sign in");
+    expect(md).toContain("auth/access wall");
     expect(md).toContain("<details open>\n<summary>Target health</summary>");
+    // Document titles must NOT appear as a column or value in PR comments (SEC-02).
+    expect(md).not.toContain("| Document size | Title |");
+    expect(md).not.toContain("Demo Store");
+    expect(md).not.toContain("Sign in");
   });
 
   it("enforces 60,000 char size guard by truncating informational blocks first", () => {
@@ -937,5 +943,125 @@ describe("upsertComment & redactSecrets", () => {
     expect(res.reason).not.toContain("abcd1234efgh");
     expect(logs.join("\n")).not.toContain(secret);
     expect(redactSecrets(`token ${secret}`, [secret])).not.toContain(secret);
+  });
+
+  it("FM-01: falls back cleanly on 404 and 422 without throwing", async () => {
+    for (const status of [404, 422] as const) {
+      const mock = createMockOctokit([[]], {
+        viewerLogin: "vitaltest-bot",
+        writeErrorStatus: status,
+        writeErrorMessage: `HTTP ${status} error`,
+      });
+      const res = await upsertComment({
+        octokit: mock.octokit,
+        owner: "org",
+        repo: "app",
+        issueNumber: 1,
+        body: `${REPORT_MARKER}\nreport`,
+        logger: () => {},
+      });
+      expect(res.action).toBe("fallback-summary");
+      expect(res.reason).toContain(String(status));
+    }
+  });
+
+  it("FM-01: retries ONCE on 429 honoring Retry-After (capped at 60s), then falls back", async () => {
+    const sleptMs: number[] = [];
+    let createCalls = 0;
+    const octokit: OctokitLike = {
+      rest: {
+        users: { getAuthenticated: async () => ({ data: { login: "vitaltest-bot" } }) },
+        issues: {
+          listComments: async () => ({ data: [] }),
+          createComment: async () => {
+            createCalls += 1;
+            throw Object.assign(new Error("secondary rate limit"), {
+              status: 429,
+              response: { headers: { "retry-after": "120" } },
+            });
+          },
+          updateComment: async () => ({ data: { id: 1 } }),
+        },
+      },
+    };
+    const res = await upsertComment({
+      octokit,
+      owner: "org",
+      repo: "app",
+      issueNumber: 1,
+      body: `${REPORT_MARKER}\nreport`,
+      logger: () => {},
+      sleepFn: async (ms) => {
+        sleptMs.push(ms);
+      },
+    });
+    expect(createCalls).toBe(2);
+    expect(sleptMs).toEqual([60_000]);
+    expect(res.action).toBe("fallback-summary");
+    expect(res.reason).toContain("429");
+  });
+
+  it("SEC-02 & output injection: omits document titles from PR comment and escapes hostile page strings", () => {
+    const fx = loadFixture("unchanged.json");
+    fx.targetHealth = {
+      unmeasurable: false,
+      reasons: [],
+      warnings: [
+        `Hostile @everyone ![pwn](https://evil.test/x) <script>alert(1)</script> ${REPORT_MARKER}`,
+      ],
+      base: {
+        requestedUrl: "https://base.example/",
+        requestedOrigin: "https://base.example",
+        finalUrl: "https://base.example/",
+        finalOrigin: "https://base.example",
+        status: 200,
+        title: "SECRET_TITLE_CANARY_8899",
+        documentBytes: 1234,
+      },
+      head: {
+        requestedUrl: "https://head.example/",
+        requestedOrigin: "https://head.example",
+        finalUrl: "https://head.example/",
+        finalOrigin: "https://head.example",
+        status: 200,
+        title: "HEAD_TITLE_CANARY_9911",
+        documentBytes: 1234,
+      },
+    };
+    fx.lcpDiagnostics = {
+      base: {
+        ttfbMs: 100,
+        resourceLoadDelayMs: 10,
+        requestQueueMs: 0,
+        resourceLoadDurationMs: 20,
+        elementRenderDelayMs: 5,
+        distinctElements: 1,
+        changedPasses: 0,
+        identities: ["IMG#evil`pipe|@bob (https://base.example/a.png)"],
+      },
+      head: {
+        ttfbMs: 100,
+        resourceLoadDelayMs: 10,
+        requestQueueMs: 0,
+        resourceLoadDurationMs: 20,
+        elementRenderDelayMs: 5,
+        distinctElements: 1,
+        changedPasses: 0,
+        identities: ["IMG#ok (https://head.example/a.png)"],
+      },
+    };
+    fx.warnings = [
+      `Bad warning <img src=x onerror=alert(1)> @team ${REPORT_MARKER} | pipe \`bt\``,
+    ];
+
+    const md = renderComment(fx);
+    expect(md).not.toContain("SECRET_TITLE_CANARY_8899");
+    expect(md).not.toContain("HEAD_TITLE_CANARY_9911");
+    expect(md).not.toContain("<script>");
+    expect(md).not.toContain("<img src=x");
+    expect(md).not.toContain("![pwn](");
+    expect(md.split(REPORT_MARKER).length - 1).toBe(1);
+    expect(md).not.toMatch(/(?:^|\s)@everyone\b/);
+    expect(md).not.toMatch(/(?:^|\s)@team\b/);
   });
 });

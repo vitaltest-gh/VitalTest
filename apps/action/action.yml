@@ -43,9 +43,17 @@ inputs:
     required: false
     default: ""
   header-origins:
-    description: "Comma-separated http(s) origins allowed to receive headers (default: base and head origins only)."
+    description: "Comma-separated http(s) origins allowed to receive headers (REQUIRED when headers is set)."
     required: false
     default: ""
+  allow-private-targets:
+    description: "Allow targeting private, loopback, link-local, or cloud-metadata IP ranges (default: false; only enable for trusted internal targets)."
+    required: false
+    default: "false"
+  show-titles:
+    description: "Show truncated, escaped document titles in the job step summary only (never in PR comments; default: false)."
+    required: false
+    default: "false"
   block-requests:
     description: "Optional multiline URL glob patterns to block on both sides before navigation (in addition to built-in defaults unless block-defaults is false)."
     required: false
@@ -98,6 +106,9 @@ outputs:
   comment-url:
     description: "URL of the created/updated PR comment, if posted."
     value: ${{ steps.run.outputs.comment-url }}
+  comment-status:
+    description: "Status of PR comment publishing (created, updated, fallback-summary, skipped, dry-run, or error)."
+    value: ${{ steps.run.outputs.comment-status }}
 
 runs:
   using: "composite"
@@ -123,6 +134,8 @@ runs:
         INPUT_SHAPING: ${{ inputs.shaping }}
         INPUT_HEADERS: ${{ inputs.headers }}
         INPUT_HEADER_ORIGINS: ${{ inputs.header-origins }}
+        INPUT_ALLOW_PRIVATE_TARGETS: ${{ inputs.allow-private-targets }}
+        INPUT_SHOW_TITLES: ${{ inputs.show-titles }}
         INPUT_BLOCK_REQUESTS: ${{ inputs.block-requests }}
         INPUT_BLOCK_DEFAULTS: ${{ inputs.block-defaults }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}

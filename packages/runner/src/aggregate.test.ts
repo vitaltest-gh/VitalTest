@@ -104,4 +104,17 @@ describe("aggregateMetric", () => {
     expect(mbSubFloor.cv).toBeGreaterThan(UNSTABLE_CV_THRESHOLD);
     expect(mbSubFloor.unstable).toBe(false);
   });
+
+  it("COR-03: excludes NaN and Infinity, counts non-finite values, and warns", () => {
+    const result = aggregateMetric("lcpMs", [100, Number.NaN, Number.POSITIVE_INFINITY, 200]);
+    expect(result.nonFiniteCount).toBe(2);
+    expect(result.median).toBe(150);
+    expect(result.min).toBe(100);
+    expect(result.max).toBe(200);
+    expect(result.warnings.some((w) => /non-finite/i.test(w))).toBe(true);
+
+    const allBad = aggregateMetric("lcpMs", [Number.NaN, Number.NEGATIVE_INFINITY]);
+    expect(allBad.nonFiniteCount).toBe(2);
+    expect(allBad.median).toBeNull();
+  });
 });

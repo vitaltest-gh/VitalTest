@@ -2,6 +2,30 @@
 
 All notable changes to VitalTest are documented in this file.
 
+## 0.2.3 (unreleased — image rebuild required)
+
+> **Image rebuild required:** `packages/runner/` and `docker/runner.Dockerfile` changed in `0.2.3` (base image `@sha256:` digest pins, HAR minimization, `COR-01`..`COR-05`, and post-redirect `serverAddr()` checks). Re-run **Release Runner Image** and update `apps/action/image-digest.json` before tagging `v0.2.3`.
+
+### Security
+
+- **`SEC-01` SSRF protection:** orchestrator resolves all `A`/`AAAA` DNS records for `base-url`, `head-url`, and flow `goto` URLs before launching containers, blocking loopback, private, link-local, CGNAT, unspecified, IPv4-mapped IPv6, decimal/octal/hex IPv4 forms, trailing dots, and cloud metadata hostnames. Added opt-in `allow-private-targets` input (default `false`). Runner re-checks final document origin IPs and `response.serverAddr()` after redirects and emits warnings for blocked ranges.
+- **`SEC-02` HAR minimization & title privacy:** `minimizeHarObject()` strips all request/response headers, cookies, `postData`, response body text, `queryString` arrays, and `redirectURL` query strings immediately after `context.close()` (in both `run.ts` and `compare.ts`) before reconciliation, `invalid/` copy, or upload. Existing redaction remains as a second layer. Document titles are omitted from PR comments and `compare.json` by default; new `show-titles` input (default `false`) prints escaped, 80-char-truncated titles only in `$GITHUB_STEP_SUMMARY`.
+- **Header scoping:** `header-origins` is now **required** whenever `headers` is non-empty (no default origins for secret headers).
+- **Output injection hardening:** single `escapePageText()` helper escapes all page-derived strings in PR comments and summaries (HTML brackets, backticks, pipes, `![` image syntax, `@mentions`, hidden marker spoofing, control characters, length cap).
+- **`SEC-03` digest pinning:** pinned both `FROM` stages in `docker/runner.Dockerfile` by immutable `@sha256:` index digest. Documented a rootless helper-container design in `docs/design/rootless-runner.md`.
+- **`SEC-05` & recipe hardening:** added `pull_request_target` warning and hardened `README.md` `deployment_status` / `vercel[bot]` snippets (`user.login` + `user.type == "Bot"`, host allowlist check, `env:`-only passing).
+
+### Fixed
+
+- **`COR-01`:** raised Mann-Whitney exact conditional permutation DP threshold from `N <= 20` to `N <= 40` (benchmarked `~11.6 ms` at `20v20` no ties).
+- **`COR-02`:** `evaluateTargetHealthAcrossPasses()` checks target health across **every** counted pass of both sides, marking `UNMEASURABLE` if any pass returns non-2xx, changes final origin, or drops below `200 B`.
+- **`COR-03`:** `aggregateMetric()`, `evaluateMetricVerdict()`, and `buildCompareMetricRow()` exclude and count `NaN`/`Infinity` and fail closed to `NO_VERDICT` (never `UNCHANGED`).
+- **`COR-04`:** `evaluateCpuThrottlePass()` compares unrounded slowdown ratios against the tolerance band.
+- **`COR-05`:** `createCdpTransferTracker` clears `seenUrlByRequestId` on `Network.loadingFailed`.
+- **`FM-01`:** `upsertComment()` falls back cleanly on `403`, `404`, and `422`, retries `429`/secondary rate limits once honoring `Retry-After` (capped at `60 s`), preserves the comparison `verdict` output, and emits `comment-status`.
+- **`FM-02`:** all Docker containers launch with `--rm` and `--label vitaltest.run=<id>`, networks get `--label vitaltest.run=<id>`, and startup sweeps VitalTest-labelled orphans older than `6 h`.
+- **`HLTH-02`:** replaced stale `tier3-patchy-4g` references in `.github/workflows/runner-verification.yml` with `india-4g-p20-lossy`.
+
 ## 0.2.2 (unreleased)
 
 ### Fixed

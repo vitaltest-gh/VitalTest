@@ -35,7 +35,12 @@ import * as core from "@actions/core";
 import { Octokit } from "@octokit/rest";
 import { z } from "zod";
 import { redactSecrets, upsertComment, type OctokitLike } from "./comment.js";
+import { escapePageText } from "./escape.js";
 import { renderComment, REPORT_MARKER, type CompareResultInput } from "./render.js";
+import { validateTargetUrlWithDns, type DnsLookupAllFn } from "./ssrf.js";
+
+const ORPHAN_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+const LABEL_KEY = "vitaltest.run";
 
 export const RUNNER_IMAGE = "vitaltest-runner:1.65.2";
 export const DEFAULT_PRESET = "india-4g-p20";
@@ -136,6 +141,8 @@ const RawEnvSchema = z.strictObject({
   maxMinutes: z.coerce.number().finite().positive().max(240),
   headersRaw: z.string().optional(),
   headerOriginsRaw: z.string().optional(),
+  allowPrivateTargets: z.boolean(),
+  showTitles: z.boolean(),
   blockRequestsRaw: z.string().optional(),
   blockDefaults: z.boolean(),
   githubToken: z.string().optional(),
@@ -164,6 +171,8 @@ export interface ParsedActionInputs {
   maxMinutes: number;
   headers: Record<string, string>;
   headerOrigins: string[];
+  allowPrivateTargets: boolean;
+  showTitles: boolean;
   blockRequests: string[];
   blockDefaults: boolean;
   githubToken: string;
@@ -242,6 +251,8 @@ export function parseActionInputs(
     maxMinutes: emptyToUndefined(env.INPUT_MAX_MINUTES) ?? String(DEFAULT_MAX_MINUTES),
     headersRaw: env.INPUT_HEADERS,
     headerOriginsRaw: emptyToUndefined(env.INPUT_HEADER_ORIGINS),
+    allowPrivateTargets: parseOptionalBool(env.INPUT_ALLOW_PRIVATE_TARGETS) ?? false,
+    showTitles: parseOptionalBool(env.INPUT_SHOW_TITLES) ?? false,
     blockRequestsRaw: env.INPUT_BLOCK_REQUESTS,
     blockDefaults: parseOptionalBool(env.INPUT_BLOCK_DEFAULTS) ?? true,
     githubToken: env.INPUT_GITHUB_TOKEN ?? env.GITHUB_TOKEN ?? "",
@@ -302,6 +313,11 @@ export function parseActionInputs(
 
   const headers = parseMultilineHeaders(parsed.headersRaw);
   let headerOrigins: string[];
+  if (Object.keys(headers).length > 0 && !parsed.headerOriginsRaw) {
+    throw new Error(
+      "header-origins is required when headers is set (no default origins are allowed for secret headers)."
+    );
+  }
   if (parsed.headerOriginsRaw) {
     headerOrigins = [
       ...new Set(
@@ -335,6 +351,8 @@ export function parseActionInputs(
       maxMinutes: parsed.maxMinutes,
       headers,
       headerOrigins,
+      allowPrivateTargets: parsed.allowPrivateTargets,
+      showTitles: parsed.showTitles,
       blockRequests: (parsed.blockRequestsRaw ?? "")
         .split(/\r?\n/)
         .map((line) => line.trim())
@@ -617,6 +635,7 @@ export interface RunActionDeps {
   runId?: string;
   readyTimeoutMs?: number;
   readyPollMs?: number;
+  dnsLookupAll?: DnsLookupAllFn;
 }
 
 export interface RunActionResult {
@@ -695,36 +714,87 @@ export async function runActionOrchestrator(
   let githubToken = initialToken;
   let repoSlug = deps.env.GITHUB_REPOSITORY ?? "";
 
-  const publishReport = async (markdown: string): Promise<string | null> => {
+  const publishReport = async (
+    markdown: string
+  ): Promise<{ commentUrl: string | null; commentStatus: string }> => {
     const safeMd = redactActionText(markdown, secretValues);
     writeSummary(safeMd);
-    if (!shouldComment) return null;
+    if (!shouldComment) return { commentUrl: null, commentStatus: "skipped" };
     if (!dryRun && (!repoSlug || !prNumber || !githubToken)) {
       log("Skipping PR comment: missing GITHUB_REPOSITORY, PR number, or token (summary written).");
-      return null;
+      return { commentUrl: null, commentStatus: "skipped" };
     }
     const [owner, repo] = (repoSlug || "owner/repo").split("/") as [string, string];
     const targetPr = prNumber ?? 0;
     const octokit = (
       deps.octokitFactory ?? ((token: string) => new Octokit({ auth: token }))
     )(githubToken);
-    const res = await upsertComment({
-      octokit,
-      owner,
-      repo,
-      issueNumber: targetPr,
-      body: safeMd,
-      dryRun,
-      secrets: secretValues,
-      logger: log,
-    });
-    if (res.action === "fallback-summary") {
+    try {
+      const res = await upsertComment({
+        octokit,
+        owner,
+        repo,
+        issueNumber: targetPr,
+        body: safeMd,
+        dryRun,
+        secrets: secretValues,
+        logger: log,
+      });
+      if (res.action === "fallback-summary") {
+        writeSummary(
+          `\n> _PR comment skipped (${escapePageText(res.reason ?? "GitHub API unavailable")}); report shown above in job summary._\n`
+        );
+        return { commentUrl: null, commentStatus: "fallback-summary" };
+      }
+      return { commentUrl: res.commentUrl, commentStatus: res.action };
+    } catch (postErr) {
+      const msg = postErr instanceof Error ? postErr.message : String(postErr);
+      log(`Failed to publish PR comment (summary written): ${msg}`);
       writeSummary(
-        `\n> _PR comment skipped (403 on read-only/fork PR token); report shown above in job summary._\n`
+        `\n> _PR comment failed (${escapePageText(redactActionText(msg, secretValues))}); report shown above in job summary._\n`
       );
-      return null;
+      return { commentUrl: null, commentStatus: "error" };
     }
-    return res.commentUrl;
+  };
+
+  const sweepStaleDockerResources = async () => {
+    const cutoffMs = nowFn() - ORPHAN_MAX_AGE_MS;
+    const psRes = await spawnFn("docker", [
+      "ps",
+      "-a",
+      "--filter",
+      `label=${LABEL_KEY}`,
+      "--format",
+      "{{.ID}}\t{{.CreatedAt}}",
+    ]).catch(() => ({ status: 1, stdout: "", stderr: "" }));
+    if (psRes.status === 0 && psRes.stdout.trim()) {
+      for (const line of psRes.stdout.trim().split(/\r?\n/)) {
+        const [id, createdRaw] = line.split("\t");
+        if (!id || !createdRaw) continue;
+        const createdMs = Date.parse(createdRaw.replace(" +0000 UTC", "Z"));
+        if (Number.isFinite(createdMs) && createdMs < cutoffMs) {
+          await spawnFn("docker", ["rm", "-f", id]).catch(() => {});
+        }
+      }
+    }
+    const netRes = await spawnFn("docker", [
+      "network",
+      "ls",
+      "--filter",
+      `label=${LABEL_KEY}`,
+      "--format",
+      "{{.ID}}\t{{.CreatedAt}}",
+    ]).catch(() => ({ status: 1, stdout: "", stderr: "" }));
+    if (netRes.status === 0 && netRes.stdout.trim()) {
+      for (const line of netRes.stdout.trim().split(/\r?\n/)) {
+        const [id, createdRaw] = line.split("\t");
+        if (!id || !createdRaw) continue;
+        const createdMs = Date.parse(createdRaw.replace(" +0000 UTC", "Z"));
+        if (Number.isFinite(createdMs) && createdMs < cutoffMs) {
+          await spawnFn("docker", ["network", "rm", id]).catch(() => {});
+        }
+      }
+    }
   };
 
   const cleanup = async () => {
@@ -820,6 +890,40 @@ export async function runActionOrchestrator(
       }
     }
 
+    // SEC-01: Validate target URLs (and resolved A/AAAA records) BEFORE launching containers.
+    // Static mode and probe sidecar containers are exempt.
+    if (inputs.mode === "url") {
+      await validateTargetUrlWithDns(inputs.baseUrl!, {
+        allowPrivateTargets: inputs.allowPrivateTargets,
+        lookupAll: deps.dnsLookupAll,
+      });
+      await validateTargetUrlWithDns(inputs.headUrl!, {
+        allowPrivateTargets: inputs.allowPrivateTargets,
+        lookupAll: deps.dnsLookupAll,
+      });
+    }
+
+    // Pre-validate flow file target URLs too (URL mode only).
+    if (inputs.flow && inputs.mode === "url") {
+      const workspaceDir = emptyToUndefined(deps.env.GITHUB_WORKSPACE) ?? deps.cwd;
+      const flowAbs = resolveFlowPath(inputs.flow, workspaceDir);
+      const rawFlow = readFileSync(flowAbs, "utf8");
+      const rewrittenBase = JSON.parse(
+        rewriteFlowForTarget(rawFlow, new URL(inputs.baseUrl!).origin)
+      ) as { steps: Array<{ type?: string; url?: string }> };
+      for (const step of rewrittenBase.steps) {
+        if (step.type === "goto" && typeof step.url === "string") {
+          await validateTargetUrlWithDns(step.url, {
+            allowPrivateTargets: inputs.allowPrivateTargets,
+            lookupAll: deps.dnsLookupAll,
+          });
+        }
+      }
+    }
+
+    // FM-02: Sweep orphaned VitalTest-labelled containers/networks older than 6 h.
+    await sweepStaleDockerResources();
+
     // Kernel module check (reported plainly, never improvised).
     if (inputs.shaping === "auto" || inputs.shaping === "netem") {
       const netemCheck = await spawnFn("modprobe", ["sch_netem"]).catch(() => ({
@@ -897,7 +1001,13 @@ export async function runActionOrchestrator(
     // Create isolated per-run Docker bridge network (NEVER --network host).
     assertWithinBudget("network");
     const tNet = nowFn();
-    const netRes = await spawnFn("docker", ["network", "create", networkName]);
+    const netRes = await spawnFn("docker", [
+      "network",
+      "create",
+      "--label",
+      `${LABEL_KEY}=${runId}`,
+      networkName,
+    ]);
     phaseTimingsMs["network"] = nowFn() - tNet;
     if (netRes.status !== 0) {
       throw new Error(
@@ -929,6 +1039,9 @@ export async function runActionOrchestrator(
     const probeStartRes = await spawnFn("docker", [
       "run",
       "-d",
+      "--rm",
+      "--label",
+      `${LABEL_KEY}=${runId}`,
       "--name",
       probeContainer,
       "--network",
@@ -976,6 +1089,9 @@ export async function runActionOrchestrator(
         const res = await spawnFn("docker", [
           "run",
           "-d",
+          "--rm",
+          "--label",
+          `${LABEL_KEY}=${runId}`,
           "--name",
           name,
           "--network",
@@ -1027,6 +1143,9 @@ export async function runActionOrchestrator(
 
     const dockerArgs: string[] = [
       "run",
+      "--rm",
+      "--label",
+      `${LABEL_KEY}=${runId}`,
       "--name",
       runnerContainer,
       "--init",
@@ -1048,6 +1167,12 @@ export async function runActionOrchestrator(
       "-e",
       `VITALTEST_PROBE_URL=${sidecarProbeUrl}`,
     ];
+    if (inputs.allowPrivateTargets || inputs.mode === "static") {
+      dockerArgs.push("-e", "VITALTEST_ALLOW_PRIVATE_TARGETS=true");
+    }
+    if (inputs.showTitles) {
+      dockerArgs.push("-e", "VITALTEST_SHOW_TITLES=true");
+    }
 
     if (inputs.mode === "static") {
       const shortSha = (ref: string | undefined) =>
@@ -1189,9 +1314,27 @@ export async function runActionOrchestrator(
     phaseTimingsMs["render"] = nowFn() - tRender;
     phaseTimingsMs["total"] = nowFn() - startWallMs;
 
-    const commentUrl = await publishReport(markdown);
+    const { commentUrl, commentStatus } = await publishReport(markdown);
+    if (inputs.showTitles && compare.targetHealth) {
+      const bTitle = compare.targetHealth.base?.title;
+      const hTitle = compare.targetHealth.head?.title;
+      if (bTitle || hTitle) {
+        writeSummary(
+          [
+            "",
+            "**Document titles (step summary only, truncated to 80 chars):**",
+            bTitle ? `- Base: ${escapePageText(bTitle, 80)}` : "",
+            hTitle ? `- Head: ${escapePageText(hTitle, 80)}` : "",
+            "",
+          ]
+            .filter((l) => l !== "")
+            .join("\n")
+        );
+      }
+    }
     writeSummary(formatPhaseTimingsSummary(phaseTimingsMs));
     setOutput("verdict", compare.overallVerdict);
+    setOutput("comment-status", commentStatus);
     if (commentUrl) setOutput("comment-url", commentUrl);
 
     return {
@@ -1207,14 +1350,10 @@ export async function runActionOrchestrator(
     const safeError = redactActionText(rawMsg, secretValues);
     phaseTimingsMs["total"] = nowFn() - startWallMs;
     writeFileSync(join(outDir, "comment.md"), neutralMd, "utf8");
-    const commentUrl = await publishReport(neutralMd).catch((postErr) => {
-      log(
-        `Failed to publish error comment: ${postErr instanceof Error ? postErr.message : String(postErr)}`
-      );
-      return null;
-    });
+    const { commentUrl, commentStatus } = await publishReport(neutralMd);
     writeSummary(formatPhaseTimingsSummary(phaseTimingsMs));
     setOutput("verdict", "ERROR");
+    setOutput("comment-status", commentStatus);
     if (commentUrl) setOutput("comment-url", commentUrl);
     // Advisory only: exit 0 on any error after posting/writing the neutral report.
     return {
