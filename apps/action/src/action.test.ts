@@ -608,6 +608,115 @@ describe("renderComment honesty rules & golden files (6 fixtures)", () => {
     expect(md).not.toContain("(data)");
   });
 
+  it("renders plain-word explanation when Transferred bytes goes UNVERIFIED (golden)", () => {
+    const fx = loadFixture("unverified-bytes.json");
+    const md = renderComment(fx);
+    assertHonestyRules(md, "unverified-bytes.json");
+    expect(md).toContain("Why Transferred bytes has no verdict:");
+    expect(md).toContain("Transfer accounting did not match on base: 10.9 KB of traffic could not be attributed");
+    expect(md).toContain("https://preview.example/widget.js");
+    expect(md).toBe(loadGoldenMd("unverified-bytes.json"));
+
+    const hidden = renderComment(fx, { showUrls: false });
+    expect(hidden).not.toContain("preview.example");
+    expect(hidden).toContain("/widget.js");
+  });
+
+  it("renders blocked requests note when requests were blocked on both sides", () => {
+    const fx = loadFixture("unchanged.json");
+    fx.blockedRequests = {
+      patterns: ["**/.netlify/scripts/hud*", "https://vercel.live/_next-live/feedback/*"],
+      defaultsEnabled: true,
+      baseCount: 6,
+      headCount: 6,
+      totalCount: 12,
+      matchedPatterns: ["**/.netlify/scripts/hud*"],
+    };
+    const md = renderComment(fx);
+    assertHonestyRules(md, "blocked-requests");
+    expect(md).toContain(
+      "Blocked 12 request(s) on both sides: `**/.netlify/scripts/hud*`."
+    );
+  });
+
+  it("renders UNMEASURABLE headline, no verdicts, and open Target health table", () => {
+    const fx = loadFixture("unchanged.json");
+    fx.overallVerdict = "UNMEASURABLE";
+    fx.targetHealth = {
+      unmeasurable: true,
+      reasons: [
+        "head redirected from https://preview.vercel.app to a different site (https://vercel.com).",
+      ],
+      warnings: [
+        'head page title looks like an auth/access wall: "Login – Vercel" (HTTP 200, final URL: https://vercel.com/login).',
+      ],
+      base: {
+        requestedUrl: "https://prod.example.com/",
+        requestedOrigin: "https://prod.example.com",
+        finalUrl: "https://prod.example.com/",
+        finalOrigin: "https://prod.example.com",
+        status: 200,
+        title: "Demo Store",
+        documentBytes: 1500,
+      },
+      head: {
+        requestedUrl: "https://preview.vercel.app/",
+        requestedOrigin: "https://preview.vercel.app",
+        finalUrl: "https://vercel.com/login",
+        finalOrigin: "https://vercel.com",
+        status: 200,
+        title: "Login – Vercel",
+        documentBytes: 4200,
+      },
+    };
+    fx.metrics = fx.metrics.map((m) =>
+      m.tier === "informational" ? m : { ...m, finalVerdict: "NO_VERDICT" }
+    );
+    const md = renderComment(fx);
+    assertHonestyRules(md, "unmeasurable");
+    expect(md).toContain("## VitalTest: Target could not be measured (no verdicts)");
+    expect(md).toContain("No verdict (unmeasurable)");
+    expect(md).not.toContain("No significant change");
+    expect(md).toContain("<details open>\n<summary>Target health</summary>");
+    expect(md).toContain("Login – Vercel");
+  });
+
+  it("renders non-blocking warning for auth wall served with HTTP 200", () => {
+    const fx = loadFixture("unchanged.json");
+    fx.targetHealth = {
+      unmeasurable: false,
+      reasons: [],
+      warnings: [
+        'head page title looks like an auth/access wall: "Sign in" (HTTP 200, final URL: https://preview.example/).',
+        'Document titles differ between base ("Demo Store") and head ("Sign in").',
+      ],
+      base: {
+        requestedUrl: "https://prod.example/",
+        requestedOrigin: "https://prod.example",
+        finalUrl: "https://prod.example/",
+        finalOrigin: "https://prod.example",
+        status: 200,
+        title: "Demo Store",
+        documentBytes: 1500,
+      },
+      head: {
+        requestedUrl: "https://preview.example/",
+        requestedOrigin: "https://preview.example",
+        finalUrl: "https://preview.example/",
+        finalOrigin: "https://preview.example",
+        status: 200,
+        title: "Sign in",
+        documentBytes: 1800,
+      },
+    };
+    const md = renderComment(fx);
+    assertHonestyRules(md, "auth-wall-200");
+    expect(md).toContain("## VitalTest: No significant change detected");
+    expect(md).toContain("> **Target warning:**");
+    expect(md).toContain("Sign in");
+    expect(md).toContain("<details open>\n<summary>Target health</summary>");
+  });
+
   it("enforces 60,000 char size guard by truncating informational blocks first", () => {
     const fx = loadFixture("unchanged.json");
     fx.lcpDiagnostics = {

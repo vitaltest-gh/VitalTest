@@ -311,7 +311,7 @@ describe("runActionOrchestrator (mock process runner)", () => {
     });
     expect(res.exitCode).toBe(0);
     expect(res.verdict).toBe("ERROR");
-    expect(res.markdown).toContain("URL must use http:// or https:// protocol only.");
+    expect(res.markdown).toContain("URL must use http:// or https:// protocol only");
     expect(res.markdown).not.toContain("VitalTest could not run: [");
   });
 
@@ -489,37 +489,101 @@ describe("runActionOrchestrator (mock process runner)", () => {
     expect(() => resolveFlowPath("escape-link.json", workspace)).toThrow(/symlink outside GITHUB_WORKSPACE/);
   });
 
-  it("rewrites flow goto origin for base/head static or URL targets", () => {
+  it("rewrites matching flow goto origins, supports relative paths, and rejects cross-origin/userinfo", () => {
     const raw = JSON.stringify({
       name: "search-add",
       steps: [
         { type: "goto", url: "http://localhost:8080/shop?a=1" },
         { type: "fill", selector: "#search", value: "rice" },
-        { type: "goto", url: "https://third-party.example/other" },
+        { type: "goto", url: "http://localhost:8080/cart#top" },
       ],
     });
     const staticRewritten = JSON.parse(rewriteFlowForTarget(raw, "http://head:8080")) as {
       steps: Array<{ type: string; url?: string }>;
     };
     expect(staticRewritten.steps[0]!.url).toBe("http://head:8080/shop?a=1");
-    expect(staticRewritten.steps[2]!.url).toBe("https://third-party.example/other");
+    expect(staticRewritten.steps[2]!.url).toBe("http://head:8080/cart#top");
 
     const httpsDefaultPort = JSON.parse(rewriteFlowForTarget(raw, "https://preview.example")) as {
       steps: Array<{ type: string; url?: string }>;
     };
     expect(httpsDefaultPort.steps[0]!.url).toBe("https://preview.example/shop?a=1");
-    expect(httpsDefaultPort.steps[2]!.url).toBe("https://third-party.example/other");
 
     const httpDefaultPort = JSON.parse(rewriteFlowForTarget(raw, "http://preview.example")) as {
       steps: Array<{ type: string; url?: string }>;
     };
     expect(httpDefaultPort.steps[0]!.url).toBe("http://preview.example/shop?a=1");
-    expect(httpDefaultPort.steps[2]!.url).toBe("https://third-party.example/other");
 
     const explicitPort = JSON.parse(rewriteFlowForTarget(raw, "https://preview.example:8443")) as {
       steps: Array<{ type: string; url?: string }>;
     };
     expect(explicitPort.steps[0]!.url).toBe("https://preview.example:8443/shop?a=1");
-    expect(explicitPort.steps[2]!.url).toBe("https://third-party.example/other");
+
+    const relFlow = JSON.stringify({
+      name: "relative-flow",
+      steps: [
+        { type: "goto", url: "/pricing?plan=pro#faq" },
+        { type: "click", selector: "#cta", measure: "cta" },
+      ],
+    });
+    const relRewritten = JSON.parse(rewriteFlowForTarget(relFlow, "https://münchen.example")) as {
+      steps: Array<{ type: string; url?: string }>;
+    };
+    expect(relRewritten.steps[0]!.url).toBe("https://xn--mnchen-3ya.example/pricing?plan=pro#faq");
+
+    const badCross = JSON.stringify({
+      name: "bad-cross",
+      steps: [
+        { type: "goto", url: "http://localhost:8080/shop?a=1" },
+        { type: "goto", url: "https://third-party.example/other" },
+      ],
+    });
+    expect(() => rewriteFlowForTarget(badCross, "https://preview.example")).toThrow(
+      /step 2.*https:\/\/third-party\.example\/other/
+    );
+
+    expect(() =>
+      rewriteFlowForTarget(
+        JSON.stringify({ name: "u", steps: [{ type: "goto", url: "https://a:b@example.com/" }] }),
+        "https://preview.example"
+      )
+    ).toThrow(/userinfo/);
+  });
+
+  it("does not auto-populate baseRef in URL mode from pull_request.base.sha, and parses block inputs", () => {
+    const dir = makeTempDir("vt-event-");
+    const eventPath = join(dir, "event.json");
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        pull_request: {
+          number: 7,
+          base: { sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+          head: { sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+        },
+      }),
+      "utf8"
+    );
+
+    const urlParsed = parseActionInputs({
+      INPUT_BASE_URL: "https://prod.example/",
+      INPUT_HEAD_URL: "https://preview.example/",
+      GITHUB_EVENT_PATH: eventPath,
+      INPUT_BLOCK_REQUESTS: "# comment\nhttps://analytics.example/*\n",
+      INPUT_BLOCK_DEFAULTS: "false",
+    });
+    expect(urlParsed.inputs.baseRef).toBeUndefined();
+    expect(urlParsed.inputs.headRef).toBe("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    expect(urlParsed.inputs.blockDefaults).toBe(false);
+    expect(urlParsed.inputs.blockRequests).toEqual(["https://analytics.example/*"]);
+
+    const explicitBase = parseActionInputs({
+      INPUT_BASE_URL: "https://prod.example/",
+      INPUT_HEAD_URL: "https://preview.example/",
+      GITHUB_EVENT_PATH: eventPath,
+      INPUT_BASE_REF: "cccccccccccccccccccccccccccccccccccccccc",
+    });
+    expect(explicitBase.inputs.baseRef).toBe("cccccccccccccccccccccccccccccccccccccccc");
+    expect(explicitBase.inputs.blockDefaults).toBe(true);
   });
 });

@@ -59,12 +59,19 @@ const HttpUrlSchema = z.string().refine(
   (value) => {
     try {
       const parsed = new URL(value);
-      return parsed.protocol === "http:" || parsed.protocol === "https:";
+      return (
+        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+        parsed.username === "" &&
+        parsed.password === ""
+      );
     } catch {
       return false;
     }
   },
-  { message: "URL must use http:// or https:// protocol only." }
+  {
+    message:
+      "URL must use http:// or https:// protocol only and must not include userinfo.",
+  }
 );
 
 function parseOptionalBool(raw: string | undefined): boolean | undefined {
@@ -129,6 +136,8 @@ const RawEnvSchema = z.strictObject({
   maxMinutes: z.coerce.number().finite().positive().max(240),
   headersRaw: z.string().optional(),
   headerOriginsRaw: z.string().optional(),
+  blockRequestsRaw: z.string().optional(),
+  blockDefaults: z.boolean(),
   githubToken: z.string().optional(),
   comment: z.boolean(),
   showUrls: z.boolean(),
@@ -155,6 +164,8 @@ export interface ParsedActionInputs {
   maxMinutes: number;
   headers: Record<string, string>;
   headerOrigins: string[];
+  blockRequests: string[];
+  blockDefaults: boolean;
   githubToken: string;
   comment: boolean;
   showUrls: boolean;
@@ -231,12 +242,16 @@ export function parseActionInputs(
     maxMinutes: emptyToUndefined(env.INPUT_MAX_MINUTES) ?? String(DEFAULT_MAX_MINUTES),
     headersRaw: env.INPUT_HEADERS,
     headerOriginsRaw: emptyToUndefined(env.INPUT_HEADER_ORIGINS),
+    blockRequestsRaw: env.INPUT_BLOCK_REQUESTS,
+    blockDefaults: parseOptionalBool(env.INPUT_BLOCK_DEFAULTS) ?? true,
     githubToken: env.INPUT_GITHUB_TOKEN ?? env.GITHUB_TOKEN ?? "",
     comment: parseOptionalBool(env.INPUT_COMMENT) ?? true,
     showUrls: parseOptionalBool(env.INPUT_SHOW_URLS) ?? isPrivate,
     uploadReports: parseOptionalBool(env.INPUT_UPLOAD_REPORTS) ?? true,
     uploadHar: parseOptionalBool(env.INPUT_UPLOAD_HAR) ?? false,
-    baseRef: emptyToUndefined(env.INPUT_BASE_REF) ?? eventMeta.baseRef,
+    baseRef:
+      emptyToUndefined(env.INPUT_BASE_REF) ??
+      (emptyToUndefined(env.INPUT_BASE_URL) ? undefined : eventMeta.baseRef),
     headRef: emptyToUndefined(env.INPUT_HEAD_REF) ?? eventMeta.headRef,
     runUrl:
       emptyToUndefined(env.INPUT_RUN_URL) ??
@@ -320,6 +335,11 @@ export function parseActionInputs(
       maxMinutes: parsed.maxMinutes,
       headers,
       headerOrigins,
+      blockRequests: (parsed.blockRequestsRaw ?? "")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0 && !line.startsWith("#")),
+      blockDefaults: parsed.blockDefaults,
       githubToken: parsed.githubToken ?? "",
       comment: parsed.comment,
       showUrls: parsed.showUrls,
@@ -476,23 +496,50 @@ export function rewriteFlowForTarget(
   if (!parsed || !Array.isArray(parsed.steps)) {
     throw new Error("Invalid flow JSON: expected a 'steps' array.");
   }
-  const firstGoto = parsed.steps.find(
-    (s) => s && s.type === "goto" && typeof s.url === "string"
-  );
-  const originalOrigin =
-    firstGoto && typeof firstGoto.url === "string"
-      ? new URL(firstGoto.url).origin
-      : null;
   const target = new URL(targetOrigin);
-  const updatedSteps = parsed.steps.map((step) => {
-    if (step && step.type === "goto" && typeof step.url === "string") {
+  if (target.protocol !== "http:" && target.protocol !== "https:") {
+    throw new Error(`Invalid target URL "${targetOrigin}": must use http:// or https://.`);
+  }
+  if (target.username !== "" || target.password !== "") {
+    throw new Error(`Invalid target URL "${targetOrigin}": embedded userinfo is not allowed.`);
+  }
+
+  let firstAbsoluteOrigin: string | null = null;
+  for (let i = 0; i < parsed.steps.length; i += 1) {
+    const step = parsed.steps[i];
+    if (step && step.type === "goto" && typeof step.url === "string" && !step.url.startsWith("/")) {
       const stepUrl = new URL(step.url);
-      if (originalOrigin && stepUrl.origin === originalOrigin) {
-        stepUrl.protocol = target.protocol;
-        stepUrl.hostname = target.hostname;
-        stepUrl.port = target.port;
-        return { ...step, url: stepUrl.toString() };
+      if (stepUrl.username !== "" || stepUrl.password !== "") {
+        throw new Error(
+          `Invalid flow step ${i + 1} (goto): embedded userinfo (user:pass@host) is not allowed.`
+        );
       }
+      if (firstAbsoluteOrigin === null) {
+        firstAbsoluteOrigin = stepUrl.origin;
+      }
+    }
+  }
+
+  const updatedSteps = parsed.steps.map((step, i) => {
+    if (step && step.type === "goto" && typeof step.url === "string") {
+      if (step.url.startsWith("/")) {
+        if (step.url.startsWith("//")) {
+          throw new Error(
+            `Invalid flow step ${i + 1} (goto): protocol-relative URL "${step.url}" is not allowed.`
+          );
+        }
+        return { ...step, url: new URL(step.url, target.origin).toString() };
+      }
+      const stepUrl = new URL(step.url);
+      if (firstAbsoluteOrigin && stepUrl.origin !== firstAbsoluteOrigin) {
+        throw new Error(
+          `Invalid flow step ${i + 1} (goto "${step.url}"): origin "${stepUrl.origin}" does not match the flow's first goto origin "${firstAbsoluteOrigin}". Use a relative path starting with "/" instead.`
+        );
+      }
+      stepUrl.protocol = target.protocol;
+      stepUrl.hostname = target.hostname;
+      stepUrl.port = target.port;
+      return { ...step, url: stepUrl.toString() };
     }
     return step;
   });
@@ -1090,6 +1137,10 @@ export async function runActionOrchestrator(
     if (inputs.baseRef) dockerArgs.push("--base-ref", inputs.baseRef);
     if (inputs.headRef) dockerArgs.push("--head-ref", inputs.headRef);
     if (inputs.runUrl) dockerArgs.push("--run-url", inputs.runUrl);
+    if (!inputs.blockDefaults) dockerArgs.push("--no-block-defaults");
+    for (const pattern of inputs.blockRequests) {
+      dockerArgs.push("--block-pattern", pattern);
+    }
 
     const remainingForRunnerMs = assertWithinBudget("runner");
     const tRunner = nowFn();

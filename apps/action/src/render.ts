@@ -108,12 +108,36 @@ export interface CompareMetricInput {
 export interface ComparePassInput {
   side: "base" | "head";
   valid: boolean;
+  transferVerified?: boolean;
+  transferReconciliation?: {
+    cdpKb: number;
+    harKb: number | null;
+    diffPct: number | null;
+    status: "OK" | "OK_WITH_UNMEASURED" | "MISMATCH";
+    skipped?: Record<string, number>;
+    unmeasuredCount?: number;
+    unmeasured?: Array<{
+      url: string;
+      status: number | null;
+      resourceType: string | null;
+    }>;
+  } | null;
   cpuThrottle?: {
     requestedRate?: number;
     preEffectiveSlowdown: number | null;
     postEffectiveSlowdown: number | null;
     cpuThrottleVerified?: boolean;
   };
+}
+
+export interface SideTargetHealthInput {
+  requestedUrl: string;
+  requestedOrigin: string;
+  finalUrl: string;
+  finalOrigin: string;
+  status: number | null;
+  title: string;
+  documentBytes: number | null;
 }
 
 export interface RenderCommentOptions {
@@ -141,6 +165,21 @@ export interface CompareResultInput {
   confirmExtraPairsRun: number;
   overallVerdict: string;
   inconclusiveReason?: string | null;
+  targetHealth?: {
+    unmeasurable: boolean;
+    reasons: string[];
+    warnings: string[];
+    base: SideTargetHealthInput | null;
+    head: SideTargetHealthInput | null;
+  };
+  blockedRequests?: {
+    patterns: string[];
+    defaultsEnabled: boolean;
+    baseCount: number;
+    headCount: number;
+    totalCount: number;
+    matchedPatterns: string[];
+  };
   ruleParameters: {
     metrics?: Record<
       string,
@@ -453,6 +492,9 @@ function displayVerdict(
   overallVerdict: string,
   lossRegime: string
 ): string {
+  if (overallVerdict === "UNMEASURABLE") {
+    return metric.tier === "informational" ? "Informational" : "No verdict (unmeasurable)";
+  }
   if (lossRegime === "resilience") {
     return "No verdict (resilience)";
   }
@@ -497,6 +539,17 @@ function buildHeadline(
   subline: string | null;
 } {
   const ov = compare.overallVerdict;
+  if (ov === "UNMEASURABLE") {
+    const reasons = compare.targetHealth?.reasons ?? [];
+    const reasonText =
+      reasons.length > 0
+        ? reasons.map((r) => (showUrls ? r : redactUrlsInText(r))).join(" ")
+        : "One or both targets failed the health check (non-2xx status, cross-site redirect, or empty document).";
+    return {
+      heading: "## VitalTest: Target could not be measured (no verdicts)",
+      subline: `Advisory only — ${reasonText}`,
+    };
+  }
   if (compare.lossRegime === "resilience" || ov === "RESILIENCE_ONLY") {
     return {
       heading: "## VitalTest: Resilience profile (no verdicts)",
@@ -713,6 +766,7 @@ function buildVerdictTable(compare: CompareResultInput): string {
   for (const m of verdictMetrics) {
     const suppressDelta =
       compare.overallVerdict === "INCONCLUSIVE" ||
+      compare.overallVerdict === "UNMEASURABLE" ||
       m.finalVerdict === "INCONCLUSIVE" ||
       m.finalVerdict === "NO_VERDICT";
     const deltaAbsStr = suppressDelta ? "n/a" : fmtDeltaAbs(m.deltaAbs, m.unit);
@@ -728,6 +782,98 @@ function buildVerdictTable(compare: CompareResultInput): string {
     );
   }
   return lines.join("\n");
+}
+
+function buildUnverifiedBytesNote(
+  compare: CompareResultInput,
+  showUrls: boolean
+): string {
+  if (
+    compare.overallVerdict === "UNMEASURABLE" ||
+    compare.overallVerdict === "INCONCLUSIVE" ||
+    compare.lossRegime === "resilience"
+  ) {
+    return "";
+  }
+  const bytesMetric = compare.metrics.find((m) => m.metric === "totalTransferredKb");
+  if (!bytesMetric || bytesMetric.finalVerdict !== "NO_VERDICT") {
+    return "";
+  }
+  const mismatches = compare.passes.filter(
+    (p) => p.valid && p.transferReconciliation?.status === "MISMATCH"
+  );
+  if (mismatches.length === 0) return "";
+
+  const sides = [...new Set(mismatches.map((p) => p.side))].sort();
+  const sideLabel = sides.length === 2 ? "base and head" : sides[0]!;
+  const deltas = mismatches
+    .map((p) => {
+      const r = p.transferReconciliation!;
+      if (r.harKb === null) return null;
+      return Math.abs(r.cdpKb - r.harKb);
+    })
+    .filter((v): v is number => v !== null && Number.isFinite(v));
+  const medDelta = computeMedian(deltas);
+  const gapStr =
+    medDelta !== null ? `${medDelta.toFixed(1)} KB of traffic` : "transfer bytes";
+  const unmeasuredUrls = [
+    ...new Set(
+      mismatches.flatMap((p) =>
+        (p.transferReconciliation?.unmeasured ?? [])
+          .map((u) => u.url)
+          .filter((u) => Boolean(u))
+      )
+    ),
+  ].slice(0, 5);
+  const urlSuffix =
+    unmeasuredUrls.length > 0
+      ? ` Unmatched URL(s): ${unmeasuredUrls
+          .map((u) => `\`${escapeCell(showUrls ? redactUrlQuery(u) : extractPathOnly(u))}\``)
+          .join(", ")}.`
+      : "";
+
+  return `> **Why Transferred bytes has no verdict:** Transfer accounting did not match on ${sideLabel}: ${gapStr} could not be attributed (often a preview-platform widget or a cross-origin/inline frame).${urlSuffix}`;
+}
+
+function buildBlockedRequestsNote(compare: CompareResultInput): string {
+  const br = compare.blockedRequests;
+  if (!br || br.totalCount <= 0) return "";
+  const shownPatterns =
+    br.matchedPatterns.length > 0 ? br.matchedPatterns : br.patterns;
+  return `Blocked ${br.totalCount} request(s) on both sides: ${shownPatterns
+    .map((p) => `\`${escapeCell(p)}\``)
+    .join(", ")}.`;
+}
+
+function buildTargetHealthDetails(
+  compare: CompareResultInput,
+  showUrls: boolean
+): string {
+  const th = compare.targetHealth;
+  if (!th || (!th.base && !th.head)) return "";
+  const isOpen = th.unmeasurable || th.warnings.length > 0;
+  const openTag = isOpen ? "<details open>" : "<details>";
+  const fmtSideRow = (label: string, s: SideTargetHealthInput | null) => {
+    if (!s) return `| ${label} | n/a | n/a | n/a | n/a |`;
+    const urlText = showUrls
+      ? `\`${escapeCell(redactUrlQuery(s.finalUrl))}\``
+      : "(URL hidden)";
+    const titleText = s.title ? escapeCell(s.title) : "_(empty)_";
+    const bytesText =
+      s.documentBytes !== null ? `${s.documentBytes} B` : "n/a";
+    return `| ${label} | ${s.status ?? "n/a"} | ${urlText} | ${bytesText} | ${titleText} |`;
+  };
+  return [
+    openTag,
+    "<summary>Target health</summary>",
+    "",
+    "| Side | HTTP status | Final URL | Document size | Title |",
+    "|---|---:|---|---:|---|",
+    fmtSideRow("base", th.base),
+    fmtSideRow("head", th.head),
+    "",
+    "</details>",
+  ].join("\n");
 }
 
 function buildResourceDiffDetails(
@@ -1054,7 +1200,21 @@ export function renderComment(
   const headlineBlock = [heading, runContext, subline]
     .filter((s): s is string => Boolean(s))
     .join("\n\n");
+  const targetWarningBanner =
+    !compare.targetHealth?.unmeasurable &&
+    compare.targetHealth?.warnings &&
+    compare.targetHealth.warnings.length > 0
+      ? compare.targetHealth.warnings
+          .map(
+            (w) =>
+              `> **Target warning:** ${escapeCell(showUrls ? w : redactUrlsInText(w))}`
+          )
+          .join("\n")
+      : "";
   const verdictTable = buildVerdictTable(compare);
+  const unverifiedBytesNote = buildUnverifiedBytesNote(compare, showUrls);
+  const blockedNote = buildBlockedRequestsNote(compare);
+  const targetHealthDetails = buildTargetHealthDetails(compare, showUrls);
   const lcpAttributionBlock = formatLcpAttributionMarkdown(compare);
   const envLine = buildEnvironmentLine(compare, showUrls);
   let resourceDiffBlock = buildResourceDiffDetails(compare, showUrls);
@@ -1079,9 +1239,13 @@ export function renderComment(
   let output = assemble([
     REPORT_MARKER,
     headlineBlock,
+    targetWarningBanner,
     verdictTable,
+    unverifiedBytesNote,
+    blockedNote,
     lcpAttributionBlock,
     resourceDiffBlock,
+    targetHealthDetails,
     envLine,
     infoDetails,
     howToRead,

@@ -43757,6 +43757,9 @@ function medianEffectiveCpuSlowdown(passes, side) {
   return med === null ? "n/a" : `${med.toFixed(2)}x`;
 }
 function displayVerdict(metric, overallVerdict, lossRegime) {
+  if (overallVerdict === "UNMEASURABLE") {
+    return metric.tier === "informational" ? "Informational" : "No verdict (unmeasurable)";
+  }
   if (lossRegime === "resilience") {
     return "No verdict (resilience)";
   }
@@ -43793,6 +43796,14 @@ function formatHeadlineMetricPhrase(m) {
 }
 function buildHeadline(compare, showUrls) {
   const ov = compare.overallVerdict;
+  if (ov === "UNMEASURABLE") {
+    const reasons = compare.targetHealth?.reasons ?? [];
+    const reasonText = reasons.length > 0 ? reasons.map((r) => showUrls ? r : redactUrlsInText(r)).join(" ") : "One or both targets failed the health check (non-2xx status, cross-site redirect, or empty document).";
+    return {
+      heading: "## VitalTest: Target could not be measured (no verdicts)",
+      subline: `Advisory only \u2014 ${reasonText}`
+    };
+  }
   if (compare.lossRegime === "resilience" || ov === "RESILIENCE_ONLY") {
     return {
       heading: "## VitalTest: Resilience profile (no verdicts)",
@@ -43953,7 +43964,7 @@ function buildVerdictTable(compare) {
   );
   lines.push("|---|---:|---:|---:|---:|---|---|---:|---|---|");
   for (const m of verdictMetrics) {
-    const suppressDelta = compare.overallVerdict === "INCONCLUSIVE" || m.finalVerdict === "INCONCLUSIVE" || m.finalVerdict === "NO_VERDICT";
+    const suppressDelta = compare.overallVerdict === "INCONCLUSIVE" || compare.overallVerdict === "UNMEASURABLE" || m.finalVerdict === "INCONCLUSIVE" || m.finalVerdict === "NO_VERDICT";
     const deltaAbsStr = suppressDelta ? "n/a" : fmtDeltaAbs(m.deltaAbs, m.unit);
     const deltaPctStr = suppressDelta ? "n/a" : fmtDeltaPct(m.deltaPct);
     const showPValue = compare.confirmOnFlagTriggered && !suppressDelta && m.pValue !== void 0 && m.pValue !== null;
@@ -43963,6 +43974,67 @@ function buildVerdictTable(compare) {
     );
   }
   return lines.join("\n");
+}
+function buildUnverifiedBytesNote(compare, showUrls) {
+  if (compare.overallVerdict === "UNMEASURABLE" || compare.overallVerdict === "INCONCLUSIVE" || compare.lossRegime === "resilience") {
+    return "";
+  }
+  const bytesMetric = compare.metrics.find((m) => m.metric === "totalTransferredKb");
+  if (!bytesMetric || bytesMetric.finalVerdict !== "NO_VERDICT") {
+    return "";
+  }
+  const mismatches = compare.passes.filter(
+    (p) => p.valid && p.transferReconciliation?.status === "MISMATCH"
+  );
+  if (mismatches.length === 0) return "";
+  const sides = [...new Set(mismatches.map((p) => p.side))].sort();
+  const sideLabel = sides.length === 2 ? "base and head" : sides[0];
+  const deltas = mismatches.map((p) => {
+    const r = p.transferReconciliation;
+    if (r.harKb === null) return null;
+    return Math.abs(r.cdpKb - r.harKb);
+  }).filter((v) => v !== null && Number.isFinite(v));
+  const medDelta = computeMedian(deltas);
+  const gapStr = medDelta !== null ? `${medDelta.toFixed(1)} KB of traffic` : "transfer bytes";
+  const unmeasuredUrls = [
+    ...new Set(
+      mismatches.flatMap(
+        (p) => (p.transferReconciliation?.unmeasured ?? []).map((u) => u.url).filter((u) => Boolean(u))
+      )
+    )
+  ].slice(0, 5);
+  const urlSuffix = unmeasuredUrls.length > 0 ? ` Unmatched URL(s): ${unmeasuredUrls.map((u) => `\`${escapeCell(showUrls ? redactUrlQuery(u) : extractPathOnly(u))}\``).join(", ")}.` : "";
+  return `> **Why Transferred bytes has no verdict:** Transfer accounting did not match on ${sideLabel}: ${gapStr} could not be attributed (often a preview-platform widget or a cross-origin/inline frame).${urlSuffix}`;
+}
+function buildBlockedRequestsNote(compare) {
+  const br = compare.blockedRequests;
+  if (!br || br.totalCount <= 0) return "";
+  const shownPatterns = br.matchedPatterns.length > 0 ? br.matchedPatterns : br.patterns;
+  return `Blocked ${br.totalCount} request(s) on both sides: ${shownPatterns.map((p) => `\`${escapeCell(p)}\``).join(", ")}.`;
+}
+function buildTargetHealthDetails(compare, showUrls) {
+  const th = compare.targetHealth;
+  if (!th || !th.base && !th.head) return "";
+  const isOpen = th.unmeasurable || th.warnings.length > 0;
+  const openTag = isOpen ? "<details open>" : "<details>";
+  const fmtSideRow = (label, s) => {
+    if (!s) return `| ${label} | n/a | n/a | n/a | n/a |`;
+    const urlText = showUrls ? `\`${escapeCell(redactUrlQuery(s.finalUrl))}\`` : "(URL hidden)";
+    const titleText = s.title ? escapeCell(s.title) : "_(empty)_";
+    const bytesText = s.documentBytes !== null ? `${s.documentBytes} B` : "n/a";
+    return `| ${label} | ${s.status ?? "n/a"} | ${urlText} | ${bytesText} | ${titleText} |`;
+  };
+  return [
+    openTag,
+    "<summary>Target health</summary>",
+    "",
+    "| Side | HTTP status | Final URL | Document size | Title |",
+    "|---|---:|---|---:|---|",
+    fmtSideRow("base", th.base),
+    fmtSideRow("head", th.head),
+    "",
+    "</details>"
+  ].join("\n");
 }
 function buildResourceDiffDetails(compare, showUrls) {
   const diff = compare.resourceDiff;
@@ -44228,7 +44300,13 @@ function renderComment(compare, options = {}) {
   const { heading, subline } = buildHeadline(compare, showUrls);
   const runContext = buildRunContextLine(compare, showUrls);
   const headlineBlock = [heading, runContext, subline].filter((s) => Boolean(s)).join("\n\n");
+  const targetWarningBanner = !compare.targetHealth?.unmeasurable && compare.targetHealth?.warnings && compare.targetHealth.warnings.length > 0 ? compare.targetHealth.warnings.map(
+    (w) => `> **Target warning:** ${escapeCell(showUrls ? w : redactUrlsInText(w))}`
+  ).join("\n") : "";
   const verdictTable = buildVerdictTable(compare);
+  const unverifiedBytesNote = buildUnverifiedBytesNote(compare, showUrls);
+  const blockedNote = buildBlockedRequestsNote(compare);
+  const targetHealthDetails = buildTargetHealthDetails(compare, showUrls);
   const lcpAttributionBlock = formatLcpAttributionMarkdown(compare);
   const envLine = buildEnvironmentLine(compare, showUrls);
   let resourceDiffBlock = buildResourceDiffDetails(compare, showUrls);
@@ -44251,9 +44329,13 @@ function renderComment(compare, options = {}) {
   let output2 = assemble([
     REPORT_MARKER,
     headlineBlock,
+    targetWarningBanner,
     verdictTable,
+    unverifiedBytesNote,
+    blockedNote,
     lcpAttributionBlock,
     resourceDiffBlock,
+    targetHealthDetails,
     envLine,
     infoDetails,
     howToRead,
@@ -44504,12 +44586,14 @@ var HttpUrlSchema = external_exports.string().refine(
   (value) => {
     try {
       const parsed = new URL(value);
-      return parsed.protocol === "http:" || parsed.protocol === "https:";
+      return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.username === "" && parsed.password === "";
     } catch {
       return false;
     }
   },
-  { message: "URL must use http:// or https:// protocol only." }
+  {
+    message: "URL must use http:// or https:// protocol only and must not include userinfo."
+  }
 );
 function parseOptionalBool(raw) {
   if (raw === void 0 || raw.trim() === "") return void 0;
@@ -44567,6 +44651,8 @@ var RawEnvSchema = external_exports.strictObject({
   maxMinutes: external_exports.coerce.number().finite().positive().max(240),
   headersRaw: external_exports.string().optional(),
   headerOriginsRaw: external_exports.string().optional(),
+  blockRequestsRaw: external_exports.string().optional(),
+  blockDefaults: external_exports.boolean(),
   githubToken: external_exports.string().optional(),
   comment: external_exports.boolean(),
   showUrls: external_exports.boolean(),
@@ -44615,12 +44701,14 @@ function parseActionInputs(env) {
     maxMinutes: emptyToUndefined(env.INPUT_MAX_MINUTES) ?? String(DEFAULT_MAX_MINUTES),
     headersRaw: env.INPUT_HEADERS,
     headerOriginsRaw: emptyToUndefined(env.INPUT_HEADER_ORIGINS),
+    blockRequestsRaw: env.INPUT_BLOCK_REQUESTS,
+    blockDefaults: parseOptionalBool(env.INPUT_BLOCK_DEFAULTS) ?? true,
     githubToken: env.INPUT_GITHUB_TOKEN ?? env.GITHUB_TOKEN ?? "",
     comment: parseOptionalBool(env.INPUT_COMMENT) ?? true,
     showUrls: parseOptionalBool(env.INPUT_SHOW_URLS) ?? isPrivate,
     uploadReports: parseOptionalBool(env.INPUT_UPLOAD_REPORTS) ?? true,
     uploadHar: parseOptionalBool(env.INPUT_UPLOAD_HAR) ?? false,
-    baseRef: emptyToUndefined(env.INPUT_BASE_REF) ?? eventMeta.baseRef,
+    baseRef: emptyToUndefined(env.INPUT_BASE_REF) ?? (emptyToUndefined(env.INPUT_BASE_URL) ? void 0 : eventMeta.baseRef),
     headRef: emptyToUndefined(env.INPUT_HEAD_REF) ?? eventMeta.headRef,
     runUrl: emptyToUndefined(env.INPUT_RUN_URL) ?? (env.GITHUB_SERVER_URL && env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}` : void 0),
     dryRun: parseOptionalBool(env.VITALTEST_DRY_RUN) ?? false
@@ -44690,6 +44778,8 @@ function parseActionInputs(env) {
       maxMinutes: parsed.maxMinutes,
       headers,
       headerOrigins,
+      blockRequests: (parsed.blockRequestsRaw ?? "").split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0 && !line.startsWith("#")),
+      blockDefaults: parsed.blockDefaults,
       githubToken: parsed.githubToken ?? "",
       comment: parsed.comment,
       showUrls: parsed.showUrls,
@@ -44805,20 +44895,48 @@ function rewriteFlowForTarget(rawFlowJson, targetOrigin) {
   if (!parsed || !Array.isArray(parsed.steps)) {
     throw new Error("Invalid flow JSON: expected a 'steps' array.");
   }
-  const firstGoto = parsed.steps.find(
-    (s) => s && s.type === "goto" && typeof s.url === "string"
-  );
-  const originalOrigin = firstGoto && typeof firstGoto.url === "string" ? new URL(firstGoto.url).origin : null;
   const target = new URL(targetOrigin);
-  const updatedSteps = parsed.steps.map((step) => {
-    if (step && step.type === "goto" && typeof step.url === "string") {
+  if (target.protocol !== "http:" && target.protocol !== "https:") {
+    throw new Error(`Invalid target URL "${targetOrigin}": must use http:// or https://.`);
+  }
+  if (target.username !== "" || target.password !== "") {
+    throw new Error(`Invalid target URL "${targetOrigin}": embedded userinfo is not allowed.`);
+  }
+  let firstAbsoluteOrigin = null;
+  for (let i = 0; i < parsed.steps.length; i += 1) {
+    const step = parsed.steps[i];
+    if (step && step.type === "goto" && typeof step.url === "string" && !step.url.startsWith("/")) {
       const stepUrl = new URL(step.url);
-      if (originalOrigin && stepUrl.origin === originalOrigin) {
-        stepUrl.protocol = target.protocol;
-        stepUrl.hostname = target.hostname;
-        stepUrl.port = target.port;
-        return { ...step, url: stepUrl.toString() };
+      if (stepUrl.username !== "" || stepUrl.password !== "") {
+        throw new Error(
+          `Invalid flow step ${i + 1} (goto): embedded userinfo (user:pass@host) is not allowed.`
+        );
       }
+      if (firstAbsoluteOrigin === null) {
+        firstAbsoluteOrigin = stepUrl.origin;
+      }
+    }
+  }
+  const updatedSteps = parsed.steps.map((step, i) => {
+    if (step && step.type === "goto" && typeof step.url === "string") {
+      if (step.url.startsWith("/")) {
+        if (step.url.startsWith("//")) {
+          throw new Error(
+            `Invalid flow step ${i + 1} (goto): protocol-relative URL "${step.url}" is not allowed.`
+          );
+        }
+        return { ...step, url: new URL(step.url, target.origin).toString() };
+      }
+      const stepUrl = new URL(step.url);
+      if (firstAbsoluteOrigin && stepUrl.origin !== firstAbsoluteOrigin) {
+        throw new Error(
+          `Invalid flow step ${i + 1} (goto "${step.url}"): origin "${stepUrl.origin}" does not match the flow's first goto origin "${firstAbsoluteOrigin}". Use a relative path starting with "/" instead.`
+        );
+      }
+      stepUrl.protocol = target.protocol;
+      stepUrl.hostname = target.hostname;
+      stepUrl.port = target.port;
+      return { ...step, url: stepUrl.toString() };
     }
     return step;
   });
@@ -45327,6 +45445,10 @@ async function runActionOrchestrator(deps) {
     if (inputs.baseRef) dockerArgs.push("--base-ref", inputs.baseRef);
     if (inputs.headRef) dockerArgs.push("--head-ref", inputs.headRef);
     if (inputs.runUrl) dockerArgs.push("--run-url", inputs.runUrl);
+    if (!inputs.blockDefaults) dockerArgs.push("--no-block-defaults");
+    for (const pattern of inputs.blockRequests) {
+      dockerArgs.push("--block-pattern", pattern);
+    }
     const remainingForRunnerMs = assertWithinBudget("runner");
     const tRunner = nowFn();
     runnerStarted = true;

@@ -46,6 +46,14 @@ inputs:
     description: "Comma-separated http(s) origins allowed to receive headers (default: base and head origins only)."
     required: false
     default: ""
+  block-requests:
+    description: "Optional multiline URL glob patterns to block on both sides before navigation (in addition to built-in defaults unless block-defaults is false)."
+    required: false
+    default: ""
+  block-defaults:
+    description: "Whether to enable verified built-in preview-platform request blocking patterns (true/false)."
+    required: false
+    default: "true"
   github-token:
     description: "GitHub token used to upsert the advisory PR comment."
     required: false
@@ -85,7 +93,7 @@ inputs:
 
 outputs:
   verdict:
-    description: "Overall VitalTest verdict (UNCHANGED, REGRESSION, IMPROVEMENT, UNCONFIRMED, INCONCLUSIVE, RESILIENCE_ONLY, or ERROR)."
+    description: "Overall VitalTest verdict (UNCHANGED, REGRESSION, IMPROVEMENT, UNCONFIRMED, INCONCLUSIVE, UNMEASURABLE, RESILIENCE_ONLY, or ERROR)."
     value: ${{ steps.run.outputs.verdict }}
   comment-url:
     description: "URL of the created/updated PR comment, if posted."
@@ -115,6 +123,8 @@ runs:
         INPUT_SHAPING: ${{ inputs.shaping }}
         INPUT_HEADERS: ${{ inputs.headers }}
         INPUT_HEADER_ORIGINS: ${{ inputs.header-origins }}
+        INPUT_BLOCK_REQUESTS: ${{ inputs.block-requests }}
+        INPUT_BLOCK_DEFAULTS: ${{ inputs.block-defaults }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_SHOW_URLS: ${{ inputs.show-urls }}
