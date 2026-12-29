@@ -18,6 +18,7 @@
  * - Size guard keeps the comment under 60,000 characters (GitHub limit: 65,536).
  */
 
+import { escapePageText } from "./escape.js";
 import { formatLcpAttributionMarkdown } from "./lcpAttribution.js";
 import { TRAI_ATTRIBUTION_TEXT } from "./traiAttribution.js";
 
@@ -543,7 +544,7 @@ function buildHeadline(
     const reasons = compare.targetHealth?.reasons ?? [];
     const reasonText =
       reasons.length > 0
-        ? reasons.map((r) => (showUrls ? r : redactUrlsInText(r))).join(" ")
+        ? reasons.map((r) => escapePageText(showUrls ? r : redactUrlsInText(r))).join(" ")
         : "One or both targets failed the health check (non-2xx status, cross-site redirect, or empty document).";
     return {
       heading: "## VitalTest: Target could not be measured (no verdicts)",
@@ -696,7 +697,7 @@ function buildRunContextLine(
       if (isInternalContainerUrl(url)) {
         return refPart ? `${side} (${refPart})` : `${side} (static build)`;
       }
-      const safe = `\`${escapeCell(redactUrlQuery(url))}\``;
+      const safe = `\`${escapePageText(redactUrlQuery(url))}\``;
       return refPart ? `${side} ${safe} (${refPart})` : `${side} ${safe}`;
     }
     if (refPart) return `${side} (${refPart})`;
@@ -854,21 +855,20 @@ function buildTargetHealthDetails(
   const isOpen = th.unmeasurable || th.warnings.length > 0;
   const openTag = isOpen ? "<details open>" : "<details>";
   const fmtSideRow = (label: string, s: SideTargetHealthInput | null) => {
-    if (!s) return `| ${label} | n/a | n/a | n/a | n/a |`;
+    if (!s) return `| ${label} | n/a | n/a | n/a |`;
     const urlText = showUrls
-      ? `\`${escapeCell(redactUrlQuery(s.finalUrl))}\``
+      ? `\`${escapePageText(redactUrlQuery(s.finalUrl))}\``
       : "(URL hidden)";
-    const titleText = s.title ? escapeCell(s.title) : "_(empty)_";
     const bytesText =
       s.documentBytes !== null ? `${s.documentBytes} B` : "n/a";
-    return `| ${label} | ${s.status ?? "n/a"} | ${urlText} | ${bytesText} | ${titleText} |`;
+    return `| ${label} | ${s.status ?? "n/a"} | ${urlText} | ${bytesText} |`;
   };
   return [
     openTag,
     "<summary>Target health</summary>",
     "",
-    "| Side | HTTP status | Final URL | Document size | Title |",
-    "|---|---:|---|---:|---|",
+    "| Side | HTTP status | Final URL | Document size |",
+    "|---|---:|---|---:|",
     fmtSideRow("base", th.base),
     fmtSideRow("head", th.head),
     "",
@@ -913,7 +913,7 @@ function buildResourceDiffDetails(
         requestLabel = `${r.method} ${extractPathOnly(r.url)}`;
       }
       lines.push(
-        `| \`${escapeCell(requestLabel)}\` | ${escapeCell(r.resourceType)} | ${r.label} | ${r.baseMedianKb.toFixed(1)} KB | ${r.headMedianKb.toFixed(1)} KB | ${sign}${r.deltaKb.toFixed(1)} KB |`
+        `| \`${escapePageText(requestLabel)}\` | ${escapePageText(r.resourceType)} | ${r.label} | ${r.baseMedianKb.toFixed(1)} KB | ${r.headMedianKb.toFixed(1)} KB | ${sign}${r.deltaKb.toFixed(1)} KB |`
       );
     }
   }
@@ -969,7 +969,7 @@ function buildInformationalDetails(
       const fmtId = (id: string) => {
         const shouldHideOrigin =
           !showUrls || /https?:\/\/(?:base|head|probe)(?::\d+)?\//i.test(id);
-        return `\`${escapeCell(shouldHideOrigin ? redactLcpIdentity(id) : id)}\``;
+        return `\`${escapePageText(shouldHideOrigin ? redactLcpIdentity(id) : id)}\``;
       };
       parts.push("");
       parts.push(
@@ -1060,7 +1060,7 @@ function buildEnvironmentLine(
       : redactUrlsInText(env.shapingFallbackReason)
     : null;
   const fallbackNote = rawFallback
-    ? ` Fallback reason: ${escapeCell(rawFallback)}.`
+    ? ` Fallback reason: ${escapePageText(rawFallback)}.`
     : "";
   const cpuDisplay = formatCpuModel(env.host.cpuModel);
 
@@ -1207,7 +1207,7 @@ export function renderComment(
       ? compare.targetHealth.warnings
           .map(
             (w) =>
-              `> **Target warning:** ${escapeCell(showUrls ? w : redactUrlsInText(w))}`
+              `> **Target warning:** ${escapePageText(showUrls ? w : redactUrlsInText(w))}`
           )
           .join("\n")
       : "";
@@ -1229,7 +1229,7 @@ export function renderComment(
       `<summary>Warnings (${compare.warnings.length})</summary>`,
       "",
       ...compare.warnings.map(
-        (w) => `- ${escapeCell(showUrls ? w : redactUrlsInText(w))}`
+        (w) => `- ${escapePageText(showUrls ? w : redactUrlsInText(w))}`
       ),
       "",
       "</details>",
