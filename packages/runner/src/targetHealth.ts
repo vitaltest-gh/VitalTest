@@ -130,7 +130,7 @@ function evaluateSingleSide(
 
   if (AUTH_WALL_TITLE_RE.test(health.title)) {
     warnings.push(
-      `${side} page title looks like an auth/access wall: "${health.title}" (HTTP ${health.status ?? "unknown"}, final URL: ${health.finalUrl}).`
+      `${side} page title looks like an auth/access wall (HTTP ${health.status ?? "unknown"}, final URL: ${health.finalUrl}).`
     );
   }
 }
@@ -193,9 +193,7 @@ export function evaluateTargetHealth(params: {
     const baseTitle = params.base.title.trim();
     const headTitle = params.head.title.trim();
     if (baseTitle !== headTitle) {
-      warnings.push(
-        `Document titles differ between base ("${baseTitle}") and head ("${headTitle}").`
-      );
+      warnings.push("Document titles differ between base and head.");
     }
   }
 
@@ -205,5 +203,66 @@ export function evaluateTargetHealth(params: {
     warnings,
     base: params.base,
     head: params.head,
+  };
+}
+
+/**
+ * Evaluates target health across EVERY counted pass of both sides (COR-02).
+ * If any pass returns non-2xx, changes final origin, or drops below MIN_DOCUMENT_BYTES,
+ * returns `unmeasurable: true` with `"target health changed between passes"` when
+ * passes on the same side disagree. Title changes between passes emit a warning only.
+ */
+export function evaluateTargetHealthAcrossPasses(params: {
+  basePasses: readonly SideTargetHealth[];
+  headPasses: readonly SideTargetHealth[];
+}): TargetHealthEvaluation {
+  const firstBase = params.basePasses[0] ?? null;
+  const firstHead = params.headPasses[0] ?? null;
+  const baseEval = evaluateTargetHealth({ base: firstBase, head: firstHead });
+  const reasons = [...baseEval.reasons];
+  const warnings = [...baseEval.warnings];
+
+  const checkSide = (side: "base" | "head", passes: readonly SideTargetHealth[]) => {
+    if (passes.length === 0) return;
+    const ref = passes[0]!;
+    let titleChanged = false;
+    for (let i = 1; i < passes.length; i += 1) {
+      const p = passes[i]!;
+      const changedOrigin = p.finalOrigin !== ref.finalOrigin;
+      const changedStatus = p.status !== ref.status;
+      const badStatus = p.status === null || p.status < 200 || p.status >= 300;
+      const tinyDoc = p.documentBytes === null || p.documentBytes < MIN_DOCUMENT_BYTES;
+      if (badStatus || changedOrigin || tinyDoc || (changedStatus && (p.status === null || p.status < 200 || p.status >= 300))) {
+        const detail = badStatus
+          ? `HTTP ${p.status ?? "unknown"}`
+          : changedOrigin
+            ? `origin changed ${ref.finalOrigin} -> ${p.finalOrigin}`
+            : `document size ${p.documentBytes ?? "unknown"} bytes`;
+        reasons.push(
+          `${side} target health changed between passes (pass ${i + 1}: ${detail}).`
+        );
+      } else if (AUTH_WALL_TITLE_RE.test(p.title)) {
+        warnings.push(
+          `${side} pass ${i + 1} page title looks like an auth/access wall (HTTP ${p.status ?? "unknown"}, final URL: ${p.finalUrl}).`
+        );
+      }
+      if (p.title.trim() !== ref.title.trim()) {
+        titleChanged = true;
+      }
+    }
+    if (titleChanged) {
+      warnings.push(`${side} document title changed between passes.`);
+    }
+  };
+
+  checkSide("base", params.basePasses);
+  checkSide("head", params.headPasses);
+
+  return {
+    unmeasurable: reasons.length > 0,
+    reasons: [...new Set(reasons)],
+    warnings: [...new Set(warnings)],
+    base: firstBase,
+    head: firstHead,
   };
 }

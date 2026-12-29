@@ -319,8 +319,121 @@ export function redactHarObject<T>(
 }
 
 /**
- * Redacts a HAR file in place immediately after browser context closes,
- * before reconciliation copy to invalid/ or artifact upload.
+ * Minimizes a Playwright HAR object to a strict metadata schema (SEC-02).
+ * Keeps ONLY:
+ * - request: method, url (sensitive query params redacted)
+ * - response: status, _transferSize, headersSize, bodySize, content.mimeType,
+ *   redirectURL (query string dropped completely)
+ * - _resourceType, startedDateTime, time, timings
+ * Drops ALL request/response headers, cookies, postData, content text, and queryString arrays.
+ */
+export function minimizeHarObject<T>(har: T): T {
+  if (!har || typeof har !== "object") return har;
+  const input = har as {
+    log?: {
+      version?: string;
+      creator?: unknown;
+      pages?: unknown;
+      entries?: Array<{
+        startedDateTime?: string;
+        time?: number;
+        _resourceType?: string;
+        timings?: Record<string, unknown>;
+        request?: {
+          method?: string;
+          url?: string;
+        };
+        response?: {
+          status?: number;
+          _transferSize?: number;
+          headersSize?: number;
+          bodySize?: number;
+          redirectURL?: string;
+          content?: {
+            size?: number;
+            mimeType?: string;
+          };
+        };
+      }>;
+    };
+  };
+
+  const entries = Array.isArray(input.log?.entries)
+    ? input.log.entries.map((entry) => {
+        let redirectUrl: string | undefined;
+        if (typeof entry.response?.redirectURL === "string" && entry.response.redirectURL.length > 0) {
+          try {
+            const parsed = new URL(entry.response.redirectURL);
+            redirectUrl = `${parsed.origin}${parsed.pathname}`;
+          } catch {
+            redirectUrl = entry.response.redirectURL.split(/[?#]/)[0] ?? "";
+          }
+        }
+        const safeUrl =
+          typeof entry.request?.url === "string"
+            ? redactQueryParams(entry.request.url)
+            : "";
+
+        return {
+          ...(typeof entry.startedDateTime === "string"
+            ? { startedDateTime: entry.startedDateTime }
+            : {}),
+          ...(typeof entry.time === "number" ? { time: entry.time } : {}),
+          ...(typeof entry._resourceType === "string"
+            ? { _resourceType: entry._resourceType }
+            : {}),
+          request: {
+            ...(typeof entry.request?.method === "string"
+              ? { method: entry.request.method }
+              : {}),
+            url: safeUrl,
+          },
+          response: {
+            ...(typeof entry.response?.status === "number"
+              ? { status: entry.response.status }
+              : {}),
+            ...(typeof entry.response?._transferSize === "number"
+              ? { _transferSize: entry.response._transferSize }
+              : {}),
+            ...(typeof entry.response?.headersSize === "number"
+              ? { headersSize: entry.response.headersSize }
+              : {}),
+            ...(typeof entry.response?.bodySize === "number"
+              ? { bodySize: entry.response.bodySize }
+              : {}),
+            ...(redirectUrl !== undefined ? { redirectURL: redirectUrl } : {}),
+            ...(entry.response?.content
+              ? {
+                  content: {
+                    ...(typeof entry.response.content.size === "number"
+                      ? { size: entry.response.content.size }
+                      : {}),
+                    ...(typeof entry.response.content.mimeType === "string"
+                      ? { mimeType: entry.response.content.mimeType }
+                      : {}),
+                  },
+                }
+              : {}),
+          },
+          ...(entry.timings && typeof entry.timings === "object"
+            ? { timings: entry.timings }
+            : {}),
+        };
+      })
+    : [];
+
+  return {
+    log: {
+      ...(typeof input.log?.version === "string" ? { version: input.log.version } : {}),
+      ...(input.log?.creator !== undefined ? { creator: input.log.creator } : {}),
+      entries,
+    },
+  } as T;
+}
+
+/**
+ * Minimizes AND redacts a HAR file in place immediately after browser context closes,
+ * before reconciliation, copy to invalid/, or artifact upload.
  */
 export function redactHarFileInPlace(
   harPath: string,
@@ -335,7 +448,8 @@ export function redactHarFileInPlace(
   }
   try {
     const parsed = JSON.parse(raw) as unknown;
-    const redacted = redactHarObject(parsed, extraHeaderNames, secretValues);
+    const minimized = minimizeHarObject(parsed);
+    const redacted = redactHarObject(minimized, extraHeaderNames, secretValues);
     writeFileSync(harPath, JSON.stringify(redacted), "utf8");
   } catch {
     // Even if malformed JSON, scrub raw secret strings so nothing leaks.

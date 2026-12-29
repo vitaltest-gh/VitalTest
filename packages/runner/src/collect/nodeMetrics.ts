@@ -25,6 +25,9 @@ export interface CdpTransferTracker {
     requestId?: string;
     encodedDataLength?: number;
   }) => void;
+  onLoadingFailed: (event: {
+    requestId?: string;
+  }) => void;
   getStats: () => CdpTransferTrackerStats;
 }
 
@@ -97,6 +100,11 @@ export function createCdpTransferTracker(
       requestCount += 1;
       totalEncodedBytes += bytes;
     },
+    onLoadingFailed(event) {
+      if (typeof event.requestId === "string") {
+        seenUrlByRequestId.delete(event.requestId);
+      }
+    },
     getStats() {
       return {
         totalEncodedBytes,
@@ -154,8 +162,12 @@ export async function startNodeMetricsCollector(
   }) => {
     tracker.onLoadingFinished(event);
   };
+  const onLoadingFailed = (event: { requestId?: string }) => {
+    tracker.onLoadingFailed(event);
+  };
   cdp.on("Network.requestWillBeSent", onRequestWillBeSent);
   cdp.on("Network.loadingFinished", onLoadingFinished);
+  cdp.on("Network.loadingFailed", onLoadingFailed);
 
   const sampleHeap = async () => {
     if (polling || stopped) return;
@@ -202,6 +214,7 @@ export async function startNodeMetricsCollector(
       }
       cdp.off("Network.requestWillBeSent", onRequestWillBeSent);
       cdp.off("Network.loadingFinished", onLoadingFinished);
+      cdp.off("Network.loadingFailed", onLoadingFailed);
 
       const stats = tracker.getStats();
       return {

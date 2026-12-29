@@ -9,8 +9,10 @@ import {
 import { runCpuBenchmark } from "./benchmark.js";
 import {
   evaluateTargetHealth,
+  evaluateTargetHealthAcrossPasses,
   type SideTargetHealth,
 } from "./targetHealth.js";
+import { checkOriginBlockedIps, isBlockedIp } from "./ipGuard.js";
 import { readCgroupLimits } from "./cgroup.js";
 import { countLcpIdentityChanges } from "./collect/lcpBreakdown.js";
 import {
@@ -284,6 +286,8 @@ export async function compareVitaltest(
   const redactText = (text: string) =>
     redactSecretsText(text, extraHeaderSecretValues);
   const probeUrlOverride = process.env.VITALTEST_PROBE_URL?.trim() || null;
+  const allowPrivateTargets = process.env.VITALTEST_ALLOW_PRIVATE_TARGETS === "true";
+  const showTitles = process.env.VITALTEST_SHOW_TITLES === "true";
   const probeSource: "sidecar" | "target-fallback" = probeUrlOverride
     ? "sidecar"
     : "target-fallback";
@@ -515,6 +519,26 @@ export async function compareVitaltest(
             } catch {
               documentTitle = null;
             }
+            if (!allowPrivateTargets && response) {
+              try {
+                const srv = await response.serverAddr();
+                if (srv?.ipAddress && isBlockedIp(srv.ipAddress)) {
+                  passWarnings.push(
+                    `SEC-01 warning: final document serverAddr() resolved to private/reserved IP ${srv.ipAddress}.`
+                  );
+                }
+              } catch {
+                // serverAddr unavailable on cached/synthetic responses
+              }
+            }
+            if (!allowPrivateTargets && documentOrigin) {
+              const blockedIps = await checkOriginBlockedIps(documentOrigin);
+              if (blockedIps.length > 0) {
+                passWarnings.push(
+                  `SEC-01 warning: final document origin ${documentOrigin} resolved to private/reserved IP(s): ${blockedIps.join(", ")}.`
+                );
+              }
+            }
             try {
               if (response) {
                 const body = await response.body();
@@ -600,12 +624,56 @@ export async function compareVitaltest(
           extraHeaderNames.length > 0 &&
           shouldApplyHeadersToUrl(url, allowedHeaderOrigins)
         ) {
-          await route.continue({
-            headers: {
-              ...req.headers(),
-              ...extraHeaders,
-            },
+          // Fetch manually with maxRedirects: 0 so custom secret headers are NOT
+          // forwarded by Chromium across a server-side redirect to a third-party origin.
+          let targetUrl = url;
+          let method = req.method();
+          let postData = req.postDataBuffer() ?? undefined;
+          let headers = { ...req.headers(), ...extraHeaders };
+          let resp = await route.fetch({
+            url: targetUrl,
+            method,
+            headers,
+            postData,
+            maxRedirects: 0,
           });
+          for (let hop = 0; hop < 10; hop += 1) {
+            const status = resp.status();
+            const loc = resp.headers()["location"];
+            if (
+              !loc ||
+              (status !== 301 &&
+                status !== 302 &&
+                status !== 303 &&
+                status !== 307 &&
+                status !== 308)
+            ) {
+              break;
+            }
+            let nextUrl: string;
+            try {
+              nextUrl = new URL(loc, targetUrl).toString();
+            } catch {
+              break;
+            }
+            if (!shouldApplyHeadersToUrl(nextUrl, allowedHeaderOrigins)) {
+              // Hand the 3xx back to Chromium so the cross-origin hop omits secret headers.
+              break;
+            }
+            targetUrl = nextUrl;
+            if (status === 303 || ((status === 301 || status === 302) && method === "POST")) {
+              method = "GET";
+              postData = undefined;
+            }
+            resp = await route.fetch({
+              url: targetUrl,
+              method,
+              headers,
+              postData,
+              maxRedirects: 0,
+            });
+          }
+          await route.fulfill({ response: resp });
           return;
         }
         await route.continue();
@@ -1144,47 +1212,59 @@ export async function compareVitaltest(
     ...[...clickLabels].sort().map((label) => `clickToPaintMs.${label}`),
   ];
 
-  const pickSideHealth = (side: CompareSide): SideTargetHealth | null => {
-    const validPass = passResults.find(
-      (p) =>
-        p.side === side &&
-        isValidCountedPass(p) &&
-        p.requestedUrl &&
-        p.finalUrl
-    );
-    const anyPass =
-      validPass ??
-      passResults.find((p) => p.side === side && p.requestedUrl && p.finalUrl);
-    if (anyPass && anyPass.requestedUrl && anyPass.finalUrl) {
-      let reqOrigin = anyPass.requestedUrl;
-      try {
-        reqOrigin = new URL(anyPass.requestedUrl).origin;
-      } catch {
-        // keep raw
-      }
-      return {
-        requestedUrl: redactQueryParams(anyPass.requestedUrl),
-        requestedOrigin: reqOrigin,
-        finalUrl: redactQueryParams(anyPass.finalUrl),
-        finalOrigin: anyPass.documentOrigin ?? redactQueryParams(anyPass.finalUrl),
-        status: anyPass.documentStatus ?? null,
-        title: anyPass.documentTitle ?? "",
-        documentBytes: anyPass.documentBytes ?? null,
-      };
+  const toSideHealth = (p: ComparePassRecord): SideTargetHealth | null => {
+    if (!p.requestedUrl || !p.finalUrl) return null;
+    let reqOrigin = p.requestedUrl;
+    try {
+      reqOrigin = new URL(p.requestedUrl).origin;
+    } catch {
+      // keep raw
     }
-    const warmup = firstHealthBySide[side];
-    if (!warmup) return null;
     return {
-      ...warmup,
-      requestedUrl: redactQueryParams(warmup.requestedUrl),
-      finalUrl: redactQueryParams(warmup.finalUrl),
+      requestedUrl: redactQueryParams(p.requestedUrl),
+      requestedOrigin: reqOrigin,
+      finalUrl: redactQueryParams(p.finalUrl),
+      finalOrigin: p.documentOrigin ?? redactQueryParams(p.finalUrl),
+      status: p.documentStatus ?? null,
+      title: p.documentTitle ?? "",
+      documentBytes: p.documentBytes ?? null,
     };
   };
 
-  const targetHealth = evaluateTargetHealth({
-    base: pickSideHealth("base"),
-    head: pickSideHealth("head"),
+  const collectSideHealths = (side: CompareSide): SideTargetHealth[] => {
+    const counted = passResults
+      .filter((p) => p.side === side && isValidCountedPass(p))
+      .map(toSideHealth)
+      .filter((h): h is SideTargetHealth => h !== null);
+    if (counted.length > 0) return counted;
+    const anyPass = passResults
+      .filter((p) => p.side === side)
+      .map(toSideHealth)
+      .filter((h): h is SideTargetHealth => h !== null);
+    if (anyPass.length > 0) return anyPass;
+    const warmup = firstHealthBySide[side];
+    if (!warmup) return [];
+    return [
+      {
+        ...warmup,
+        requestedUrl: redactQueryParams(warmup.requestedUrl),
+        finalUrl: redactQueryParams(warmup.finalUrl),
+      },
+    ];
+  };
+
+  const rawTargetHealth = evaluateTargetHealthAcrossPasses({
+    basePasses: collectSideHealths("base"),
+    headPasses: collectSideHealths("head"),
   });
+  // SEC-02: only persist document titles in compare.json when VITALTEST_SHOW_TITLES=true.
+  const targetHealth = showTitles
+    ? rawTargetHealth
+    : {
+        ...rawTargetHealth,
+        base: rawTargetHealth.base ? { ...rawTargetHealth.base, title: "" } : null,
+        head: rawTargetHealth.head ? { ...rawTargetHealth.head, title: "" } : null,
+      };
 
   const metrics = metricKeys.map((metric) => {
     const row = buildCompareMetricRow({
@@ -1408,6 +1488,7 @@ export async function compareVitaltest(
   const safeWarnings = warnings.map(redactText);
   const safePasses = passResults.map((p) => ({
     ...p,
+    documentTitle: showTitles ? p.documentTitle : null,
     warnings: p.warnings.map(redactText),
     invalidReason: p.invalidReason === null ? null : redactText(p.invalidReason),
     error: p.error === null ? null : redactText(p.error),

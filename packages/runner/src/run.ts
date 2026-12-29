@@ -32,6 +32,7 @@ import {
   reconcileTransfer,
   startNodeMetricsCollector,
 } from "./collect/nodeMetrics.js";
+import { redactHarFileInPlace } from "./redact.js";
 import { buildEnvironmentBlock } from "./env.js";
 import { writeErrorArtifact } from "./errorArtifact.js";
 import { installNetworkTracker } from "./networkQuiet.js";
@@ -548,6 +549,11 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
         cdp = null;
         await context.close();
 
+        // Minimize + redact HAR immediately after context.close(), before reconciliation or invalid/ move.
+        if (existsSync(harPath)) {
+          redactHarFileInPlace(harPath);
+        }
+
         // HAR is flushed only after context.close(); reconcile without throwing so
         // real-page anomalies record MISMATCH and suppress only totalTransferredKb.
         const transferReconciliation = reconcileTransfer(
@@ -638,6 +644,10 @@ export async function runVitaltest(options: RunOptions): Promise<Results> {
           await context.close();
         } catch {
           // ignore teardown error after crash
+        }
+
+        if (existsSync(harPath)) {
+          redactHarFileInPlace(harPath);
         }
 
         const failedCpuThrottle: CpuThrottleInfo = evaluateCpuThrottlePass({

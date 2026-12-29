@@ -3,6 +3,7 @@ import {
   computeEffectiveSlowdown,
   CPU_THROTTLE_PRE_POST_MAX_DIFF_RATIO,
   evaluateCpuThrottlePass,
+  MAX_CPU_THROTTLE_RETRIES,
   measureInterleavedBaseline,
   medianValue,
   shouldExitNonZero,
@@ -177,5 +178,21 @@ describe("cpuVerify pure helpers", () => {
         crashedPassCount: 1,
       })
     ).toBe(true);
+  });
+
+  it("M14: pins MAX_CPU_THROTTLE_RETRIES to 5 (binomial justification)", () => {
+    expect(MAX_CPU_THROTTLE_RETRIES).toBe(5);
+  });
+
+  it("COR-04: compares CPU slowdown band using unrounded ratio", () => {
+    // 279.6 / 100 = 2.796x (< 2.8x bandLow), even though rounded to 2 decimals it is 2.80x.
+    const justBelow = evaluateCpuThrottlePass({
+      requestedRate: 4,
+      shapingMethod: "netem",
+      baselineMs: 100,
+      preMs: 279.6,
+      postMs: 400,
+    });
+    expect(justBelow.cpuThrottleVerified).toBe(false);
   });
 });

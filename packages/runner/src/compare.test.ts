@@ -14,6 +14,8 @@ import {
   getLossRegime,
   resolveConfirmedVerdict,
 } from "./compareCore.js";
+import { reconcileTransfer } from "./collect/nodeMetrics.js";
+import { evaluateTargetHealthAcrossPasses } from "./targetHealth.js";
 import { CompareResultSchema, type CompareResult } from "./compare.schema.js";
 import {
   computeMinimumDetectable,
@@ -1135,5 +1137,172 @@ describe("compareSummary (A/A and A/B aggregation)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Step 2.4b hardening tests (M02, M03, M06, M18, COR-02, COR-03)", () => {
+  it("M02: REGRESSION floor boundary is strict (diff === floor is UNCHANGED)", () => {
+    // lcpMs: floor=50 ms, rel=10%; 100 -> 150 is +50% and exact +50 ms === floor.
+    expect(
+      evaluateMetricVerdict({
+        metric: "lcpMs",
+        lossRegime: "loss-free",
+        baseMedian: 100,
+        headMedian: 150,
+        baseInsufficient: false,
+        headInsufficient: false,
+        allCpuThrottleVerified: true,
+      }).verdict
+    ).toBe("UNCHANGED");
+  });
+
+  it("M03: IMPROVEMENT requires BOTH relative AND absolute floor thresholds", () => {
+    // Large relative drop (-40%), below floor (-40 ms <= 50 ms) => UNCHANGED
+    expect(
+      evaluateMetricVerdict({
+        metric: "lcpMs",
+        lossRegime: "loss-free",
+        baseMedian: 100,
+        headMedian: 60,
+        baseInsufficient: false,
+        headInsufficient: false,
+        allCpuThrottleVerified: true,
+      }).verdict
+    ).toBe("UNCHANGED");
+
+    // Large absolute drop (-100 ms > 50 ms), below relative (-5% <= 10%) => UNCHANGED
+    expect(
+      evaluateMetricVerdict({
+        metric: "lcpMs",
+        lossRegime: "loss-free",
+        baseMedian: 2000,
+        headMedian: 1900,
+        baseInsufficient: false,
+        headInsufficient: false,
+        allCpuThrottleVerified: true,
+      }).verdict
+    ).toBe("UNCHANGED");
+  });
+
+  it("M06: computeOverallVerdict returns UNMEASURABLE when targetUnmeasurable is true", () => {
+    expect(
+      computeOverallVerdict({
+        lossRegime: "loss-free",
+        baseInsufficient: false,
+        headInsufficient: false,
+        targetUnmeasurable: true,
+        metrics: [{ finalVerdict: "UNCHANGED" }],
+      })
+    ).toBe("UNMEASURABLE");
+  });
+
+  it("M18: reconcileTransfer flags 10% divergence (> 5% tolerance) as MISMATCH", () => {
+    const dir = mkdtempSync(join(tmpdir(), "vitaltest-m18-"));
+    try {
+      const harPath = join(dir, "m18.har");
+      writeFileSync(
+        harPath,
+        JSON.stringify({
+          log: {
+            entries: [
+              {
+                request: { url: "https://example.com/" },
+                response: { status: 200, _transferSize: 90 * 1024 },
+              },
+            ],
+          },
+        }),
+        "utf8"
+      );
+      const recon = reconcileTransfer(100, harPath);
+      expect(recon.status).toBe("MISMATCH");
+      expect(recon.diffPct).toBeCloseTo(10, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("COR-02: evaluates target health across EVERY counted pass and flags inter-pass changes", () => {
+    const healthy = {
+      requestedUrl: "https://app.example/",
+      requestedOrigin: "https://app.example",
+      finalUrl: "https://app.example/",
+      finalOrigin: "https://app.example",
+      status: 200,
+      title: "App",
+      documentBytes: 1000,
+    };
+    const err500 = { ...healthy, status: 500 };
+    const changedOrigin = {
+      ...healthy,
+      finalUrl: "https://login.other.example/",
+      finalOrigin: "https://login.other.example",
+    };
+    const tinyBody = { ...healthy, documentBytes: 50 };
+    const changedTitle = { ...healthy, title: "App - Maintenance" };
+
+    const res500 = evaluateTargetHealthAcrossPasses({
+      basePasses: [healthy, healthy],
+      headPasses: [healthy, err500],
+    });
+    expect(res500.unmeasurable).toBe(true);
+    expect(res500.reasons.join(" ")).toContain("target health changed between passes");
+
+    const resOrigin = evaluateTargetHealthAcrossPasses({
+      basePasses: [healthy, changedOrigin],
+      headPasses: [healthy, healthy],
+    });
+    expect(resOrigin.unmeasurable).toBe(true);
+    expect(resOrigin.reasons.join(" ")).toContain("target health changed between passes");
+
+    const resTiny = evaluateTargetHealthAcrossPasses({
+      basePasses: [healthy, healthy],
+      headPasses: [healthy, tinyBody],
+    });
+    expect(resTiny.unmeasurable).toBe(true);
+
+    const resTitle = evaluateTargetHealthAcrossPasses({
+      basePasses: [healthy, changedTitle],
+      headPasses: [healthy, healthy],
+    });
+    expect(resTitle.unmeasurable).toBe(false);
+    expect(resTitle.warnings.some((w) => /title/i.test(w))).toBe(true);
+  });
+
+  it("COR-03: non-finite values fail closed to NO_VERDICT (never UNCHANGED)", () => {
+    const nanEval = evaluateMetricVerdict({
+      metric: "lcpMs",
+      lossRegime: "loss-free",
+      baseMedian: Number.NaN,
+      headMedian: 1000,
+      baseInsufficient: false,
+      headInsufficient: false,
+      allCpuThrottleVerified: true,
+    });
+    expect(nanEval.verdict).toBe("NO_VERDICT");
+    expect(nanEval.reason).toMatch(/non-finite/i);
+
+    const infEval = evaluateMetricVerdict({
+      metric: "lcpMs",
+      lossRegime: "loss-free",
+      baseMedian: 1000,
+      headMedian: Number.POSITIVE_INFINITY,
+      baseInsufficient: false,
+      headInsufficient: false,
+      allCpuThrottleVerified: true,
+    });
+    expect(infEval.verdict).toBe("NO_VERDICT");
+
+    const row = buildCompareMetricRow({
+      metric: "lcpMs",
+      baseValues: [1000, Number.NaN, 1000],
+      headValues: [1000, 1000, 1000],
+      lossRegime: "loss-free",
+      baseInsufficient: false,
+      headInsufficient: false,
+      allCpuThrottleVerified: true,
+    });
+    expect(row.finalVerdict).toBe("NO_VERDICT");
+    expect(row.reason).toMatch(/non-finite/i);
   });
 });

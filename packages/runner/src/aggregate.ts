@@ -28,6 +28,7 @@ export interface AggregatedMetric {
   cv: number | null;
   values: (number | null)[];
   nullCount: number;
+  nonFiniteCount?: number;
   unstable: boolean;
   warnings: string[];
 }
@@ -49,10 +50,13 @@ export function aggregateMetric(
   const warnings: string[] = [];
   const valid: number[] = [];
   let nullCount = 0;
+  let nonFiniteCount = 0;
 
   for (const value of values) {
     if (value === null) {
       nullCount += 1;
+    } else if (!Number.isFinite(value)) {
+      nonFiniteCount += 1;
     } else {
       valid.push(value);
     }
@@ -61,6 +65,11 @@ export function aggregateMetric(
   if (nullCount > 0) {
     warnings.push(
       `${label}: ${nullCount} of ${values.length} pass(es) recorded null and were excluded from aggregation`
+    );
+  }
+  if (nonFiniteCount > 0) {
+    warnings.push(
+      `${label}: ${nonFiniteCount} of ${values.length} pass(es) recorded non-finite value(s) (NaN/Infinity) and were excluded from aggregation`
     );
   }
 
@@ -74,6 +83,7 @@ export function aggregateMetric(
       cv: null,
       values: [...values],
       nullCount,
+      nonFiniteCount,
       unstable: false,
       warnings,
     };
@@ -113,6 +123,7 @@ export function aggregateMetric(
     cv,
     values: [...values],
     nullCount,
+    nonFiniteCount,
     unstable,
     warnings,
   };

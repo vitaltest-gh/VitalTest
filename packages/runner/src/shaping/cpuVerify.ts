@@ -142,10 +142,31 @@ export function evaluateCpuThrottlePass(
     };
   }
 
-  const bandLow = Number((input.requestedRate * lowRatio).toFixed(2));
-  const bandHigh = Number((input.requestedRate * highRatio).toFixed(2));
+  const preRatio =
+    input.preMs !== null &&
+    input.baselineMs !== null &&
+    Number.isFinite(input.preMs) &&
+    Number.isFinite(input.baselineMs) &&
+    input.preMs >= 0 &&
+    input.baselineMs > 0
+      ? input.preMs / input.baselineMs
+      : null;
+  const postRatio =
+    input.postMs !== null &&
+    input.baselineMs !== null &&
+    Number.isFinite(input.postMs) &&
+    Number.isFinite(input.baselineMs) &&
+    input.postMs >= 0 &&
+    input.baselineMs > 0
+      ? input.postMs / input.baselineMs
+      : null;
 
-  if (preEffectiveSlowdown < bandLow || preEffectiveSlowdown > bandHigh) {
+  const bandLow = input.requestedRate * lowRatio;
+  const bandHigh = input.requestedRate * highRatio;
+  const bandLowLabel = Number(bandLow.toFixed(2));
+  const bandHighLabel = Number(bandHigh.toFixed(2));
+
+  if (preRatio === null || preRatio < bandLow || preRatio > bandHigh) {
     return {
       requestedRate: input.requestedRate,
       baselineMs: input.baselineMs,
@@ -154,11 +175,11 @@ export function evaluateCpuThrottlePass(
       preEffectiveSlowdown,
       postEffectiveSlowdown,
       cpuThrottleVerified: false,
-      invalidReason: `Pre-flow effective CPU slowdown ${preEffectiveSlowdown.toFixed(2)}x outside [${bandLow}x, ${bandHigh}x] for requested ${input.requestedRate}x.`,
+      invalidReason: `Pre-flow effective CPU slowdown ${(preRatio ?? preEffectiveSlowdown).toFixed(2)}x outside [${bandLowLabel}x, ${bandHighLabel}x] for requested ${input.requestedRate}x.`,
     };
   }
 
-  if (postEffectiveSlowdown < bandLow || postEffectiveSlowdown > bandHigh) {
+  if (postRatio === null || postRatio < bandLow || postRatio > bandHigh) {
     return {
       requestedRate: input.requestedRate,
       baselineMs: input.baselineMs,
@@ -167,15 +188,15 @@ export function evaluateCpuThrottlePass(
       preEffectiveSlowdown,
       postEffectiveSlowdown,
       cpuThrottleVerified: false,
-      invalidReason: `Post-flow effective CPU slowdown ${postEffectiveSlowdown.toFixed(2)}x outside [${bandLow}x, ${bandHigh}x] for requested ${input.requestedRate}x.`,
+      invalidReason: `Post-flow effective CPU slowdown ${(postRatio ?? postEffectiveSlowdown).toFixed(2)}x outside [${bandLowLabel}x, ${bandHighLabel}x] for requested ${input.requestedRate}x.`,
     };
   }
 
-  const maxReading = Math.max(preEffectiveSlowdown, postEffectiveSlowdown);
+  const maxReading = Math.max(preRatio, postRatio);
   const diffRatio =
     maxReading === 0
       ? 0
-      : Math.abs(postEffectiveSlowdown - preEffectiveSlowdown) / maxReading;
+      : Math.abs(postRatio - preRatio) / maxReading;
   if (diffRatio > maxDiffRatio) {
     return {
       requestedRate: input.requestedRate,

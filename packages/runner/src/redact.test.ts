@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  minimizeHarObject,
   parseHeaderOriginsEnv,
   parseHeadersEnv,
   redactHarObject,
@@ -7,6 +8,7 @@ import {
   redactSecretsText,
   shouldApplyHeadersToUrl,
 } from "./redact.js";
+import { createCdpTransferTracker } from "./collect/nodeMetrics.js";
 
 describe("header parsing & origin scoping", () => {
   it("parses multiline headers and rejects malformed entries", () => {
@@ -121,5 +123,125 @@ describe("HAR and text secret redaction", () => {
     );
     expect(txt).not.toContain("abc");
     expect(txt).not.toContain("custom_SECRET_XYZ");
+  });
+
+  it("M19: redacts cookie values even when NOT present in secretValues", () => {
+    const har = {
+      log: {
+        entries: [
+          {
+            request: {
+              url: "https://app.example.com/",
+              headers: [],
+              cookies: [{ name: "sid", value: "OPAQUE_COOKIE_999" }],
+            },
+            response: {
+              status: 200,
+              _transferSize: 100,
+              headers: [],
+              cookies: [{ name: "resp_sid", value: "OPAQUE_RESP_COOKIE_888" }],
+            },
+          },
+        ],
+      },
+    };
+    const redacted = redactHarObject(har, [], []);
+    expect(redacted.log.entries[0]!.request.cookies[0]!.value).toBe("[REDACTED]");
+    expect(redacted.log.entries[0]!.response.cookies[0]!.value).toBe("[REDACTED]");
+    expect(JSON.stringify(redacted)).not.toContain("OPAQUE_COOKIE_999");
+    expect(JSON.stringify(redacted)).not.toContain("OPAQUE_RESP_COOKIE_888");
+  });
+
+  it("SEC-02: minimizes HAR to metadata schema, dropping headers, cookies, postData, content text, and redirectURL queries", () => {
+    const har = {
+      log: {
+        version: "1.2",
+        creator: { name: "Playwright", version: "1.65.2" },
+        entries: [
+          {
+            startedDateTime: "2026-12-30T00:00:00.000Z",
+            time: 42,
+            _resourceType: "document",
+            request: {
+              method: "POST",
+              url: "https://app.example.com/login?token=REQ_Q_CANARY&page=1",
+              headers: [{ name: "X-Unlisted-Req", value: "UNLISTED_REQ_CANARY" }],
+              cookies: [{ name: "sid", value: "REQ_COOKIE_CANARY" }],
+              queryString: [{ name: "token", value: "REQ_Q_CANARY" }],
+              postData: { mimeType: "application/json", text: '{"pw":"POST_BODY_CANARY"}' },
+              headersSize: 120,
+              bodySize: 25,
+            },
+            response: {
+              status: 302,
+              statusText: "Found",
+              httpVersion: "HTTP/2.0",
+              redirectURL: "https://app.example.com/after?session=REDIR_CANARY&ok=1",
+              _transferSize: 4321,
+              headersSize: 200,
+              bodySize: 4121,
+              headers: [
+                { name: "X-Debug-Echo", value: "UNLISTED_RESP_HDR_CANARY" },
+                { name: "Set-Cookie", value: "s=SET_COOKIE_CANARY; HttpOnly" },
+                { name: "Content-Type", value: "text/html; charset=utf-8" },
+              ],
+              cookies: [{ name: "s", value: "RESP_COOKIE_CANARY" }],
+              content: {
+                size: 4121,
+                mimeType: "text/html; charset=utf-8",
+                text: "<html><title>RESP_BODY_CANARY</title></html>",
+              },
+            },
+            timings: { send: 1, wait: 30, receive: 11 },
+          },
+        ],
+      },
+    };
+
+    const minimal = minimizeHarObject(har);
+    const serialized = JSON.stringify(minimal);
+    for (const canary of [
+      "UNLISTED_REQ_CANARY",
+      "REQ_COOKIE_CANARY",
+      "POST_BODY_CANARY",
+      "REDIR_CANARY",
+      "UNLISTED_RESP_HDR_CANARY",
+      "SET_COOKIE_CANARY",
+      "RESP_COOKIE_CANARY",
+      "RESP_BODY_CANARY",
+      "REQ_Q_CANARY",
+    ]) {
+      expect(serialized, `canary ${canary} must be dropped`).not.toContain(canary);
+    }
+
+    const e = minimal.log.entries[0]!;
+    expect(e.request.method).toBe("POST");
+    expect(e.response.status).toBe(302);
+    expect(e._resourceType).toBe("document");
+    expect(e.response._transferSize).toBe(4321);
+    expect(e.response.headersSize).toBe(200);
+    expect(e.response.bodySize).toBe(4121);
+    expect(e.response.content.mimeType).toBe("text/html; charset=utf-8");
+    expect(e.timings).toEqual({ send: 1, wait: 30, receive: 11 });
+    expect("headers" in e.request).toBe(false);
+    expect("cookies" in e.request).toBe(false);
+    expect("postData" in e.request).toBe(false);
+    expect("headers" in e.response).toBe(false);
+    expect("cookies" in e.response).toBe(false);
+    expect("text" in e.response.content).toBe(false);
+    // redirectURL preserves path without leaking query string.
+    expect(e.response.redirectURL).toBe("https://app.example.com/after");
+  });
+
+  it("COR-05: createCdpTransferTracker drops seen request IDs on loadingFailed", () => {
+    const tracker = createCdpTransferTracker();
+    tracker.onRequestWillBeSent({
+      requestId: "req-fail-1",
+      request: { url: "https://example.com/abort.js" },
+    });
+    tracker.onLoadingFailed?.({ requestId: "req-fail-1" });
+    tracker.onLoadingFinished({ requestId: "req-fail-1", encodedDataLength: 9999 });
+    expect(tracker.getStats().totalEncodedBytes).toBe(0);
+    expect(tracker.getStats().ignoredUnmatchedCount).toBe(1);
   });
 });

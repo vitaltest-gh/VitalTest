@@ -101,13 +101,22 @@ export function evaluateMetricVerdict(input: EvaluateMetricVerdictInput): {
   const regimePolicy = input.regimePolicy ?? rule.regimes[input.lossRegime];
   const confirmRequired = regimePolicy === "confirmRequired";
 
+  const hasNonFiniteMedian =
+    (input.baseMedian !== null && !Number.isFinite(input.baseMedian)) ||
+    (input.headMedian !== null && !Number.isFinite(input.headMedian));
+
   const deltaAbs =
-    input.baseMedian !== null && input.headMedian !== null
+    input.baseMedian !== null &&
+    input.headMedian !== null &&
+    Number.isFinite(input.baseMedian) &&
+    Number.isFinite(input.headMedian)
       ? Number((input.headMedian - input.baseMedian).toFixed(4))
       : null;
   const deltaPct =
     input.baseMedian !== null &&
     input.headMedian !== null &&
+    Number.isFinite(input.baseMedian) &&
+    Number.isFinite(input.headMedian) &&
     input.baseMedian !== 0
       ? Number(
           (((input.headMedian - input.baseMedian) / input.baseMedian) * 100).toFixed(
@@ -135,6 +144,17 @@ export function evaluateMetricVerdict(input: EvaluateMetricVerdictInput): {
       deltaAbs,
       deltaPct,
       reason: `No verdict in "${input.lossRegime}" loss regime: range shown only.`,
+    };
+  }
+
+  if (hasNonFiniteMedian) {
+    return {
+      verdict: "NO_VERDICT",
+      regimePolicy,
+      confirmRequired: false,
+      deltaAbs: null,
+      deltaPct: null,
+      reason: "Excluded non-finite value(s) (NaN/Infinity) detected; failing closed to NO_VERDICT.",
     };
   }
 
@@ -359,7 +379,11 @@ export function buildCompareMetricRow(params: {
 
   const firstBaseSpread = summarizeSpread(params.baseValues);
   const firstHeadSpread = summarizeSpread(params.headValues);
-  const firstEval = evaluateMetricVerdict({
+  const countNonFinite = (vals: readonly (number | null)[]) =>
+    vals.filter((v) => v !== null && !Number.isFinite(v)).length;
+  const firstNonFinite =
+    countNonFinite(params.baseValues) + countNonFinite(params.headValues);
+  const firstEvalRaw = evaluateMetricVerdict({
     metric: params.metric,
     tier: rule.tier,
     floor,
@@ -373,6 +397,17 @@ export function buildCompareMetricRow(params: {
     allCpuThrottleVerified: params.allCpuThrottleVerified,
     allTransferVerified: params.allTransferVerified,
   });
+  const firstEval =
+    firstNonFinite > 0 &&
+    rule.tier !== "informational" &&
+    regimePolicy !== "informational"
+      ? {
+          ...firstEvalRaw,
+          verdict: "NO_VERDICT" as MetricVerdict,
+          confirmRequired: false,
+          reason: `Excluded ${firstNonFinite} non-finite value(s) (NaN/Infinity); failing closed to NO_VERDICT.`,
+        }
+      : firstEvalRaw;
 
   if (
     params.combinedBaseValues === undefined ||
@@ -407,7 +442,10 @@ export function buildCompareMetricRow(params: {
 
   const combBaseSpread = summarizeSpread(params.combinedBaseValues);
   const combHeadSpread = summarizeSpread(params.combinedHeadValues);
-  const combEval = evaluateMetricVerdict({
+  const combNonFinite =
+    countNonFinite(params.combinedBaseValues) +
+    countNonFinite(params.combinedHeadValues);
+  const combEvalRaw = evaluateMetricVerdict({
     metric: params.metric,
     tier: rule.tier,
     floor,
@@ -423,6 +461,17 @@ export function buildCompareMetricRow(params: {
     allTransferVerified:
       params.combinedAllTransferVerified ?? params.allTransferVerified,
   });
+  const combEval =
+    combNonFinite > 0 &&
+    rule.tier !== "informational" &&
+    regimePolicy !== "informational"
+      ? {
+          ...combEvalRaw,
+          verdict: "NO_VERDICT" as MetricVerdict,
+          confirmRequired: false,
+          reason: `Excluded ${combNonFinite} non-finite value(s) (NaN/Infinity); failing closed to NO_VERDICT.`,
+        }
+      : combEvalRaw;
 
   const sep = mannWhitneyU(params.combinedBaseValues, params.combinedHeadValues);
   const separationFlag = sep.pValue === null ? null : sep.pValue < alpha;
