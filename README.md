@@ -206,6 +206,8 @@ Does **not** emulate real Android device thermal throttling or OEM memory killer
 | `shaping` | No | `auto` | Shaping mode: auto \| netem \| cdp \| none. |
 | `headers` | No | _(empty)_ | Multiline secret HTTP headers ('Name: value'), applied only to header-origins. |
 | `header-origins` | No | _(empty)_ | Comma-separated http(s) origins allowed to receive headers (default: base and head origins only). |
+| `block-requests` | No | _(empty)_ | Optional multiline URL glob patterns to block on both sides before navigation (in addition to built-in defaults unless `block-defaults` is `false`). |
+| `block-defaults` | No | `true` | Whether to enable verified built-in preview-platform request blocking patterns (`true`/`false`). |
 | `github-token` | No | `${{ github.token }}` | GitHub token used to upsert the advisory PR comment. |
 | `comment` | No | `true` | Whether to post/update the PR comment (true/false). |
 | `show-urls` | No | _(empty)_ | Whether to display tested URLs and origins in the comment (defaults to true for private repos, false for public). |
@@ -220,8 +222,95 @@ Does **not** emulate real Android device thermal throttling or OEM memory killer
 
 | Output | Description |
 |---|---|
-| `verdict` | `UNCHANGED`, `REGRESSION`, `IMPROVEMENT`, `UNCONFIRMED`, `INCONCLUSIVE`, `RESILIENCE_ONLY`, or `ERROR`. |
+| `verdict` | `UNCHANGED`, `REGRESSION`, `IMPROVEMENT`, `UNCONFIRMED`, `INCONCLUSIVE`, `UNMEASURABLE`, `RESILIENCE_ONLY`, or `ERROR`. |
 | `comment-url` | URL of the created/updated PR comment, if posted. |
+
+## Integrations
+
+### Built-in blocked preview-platform requests
+
+When `block-defaults` is `true` (default), VitalTest aborts these verified preview-platform widget requests on **both** sides before navigation so they do not skew byte totals or create asymmetric `srcdoc` frames. Blocked requests are excluded from both CDP and HAR totals and from the request diff.
+
+| Pattern | Vendor | Verified source |
+|---|---|---|
+| `**/.netlify/scripts/hud*` | Netlify Drawer | Observed directly in [Issue #3](https://github.com/vitaltest-gh/VitalTest/issues/3) (`/.netlify/scripts/hud?variant=public`) |
+| `https://vercel.live/_next-live/feedback/*` | Vercel Toolbar | [Vercel Toolbar CSP docs](https://vercel.com/docs/vercel-toolbar/managing-toolbar#content-security-policy) (`feedback.js`) |
+
+Pass `block-defaults: false` to disable these defaults, or add custom multiline glob patterns via `block-requests`.
+
+### What `base-url` means in URL mode
+
+In URL mode (`base-url` + `head-url`), `base-url` measures the **live site as served at run time** (for example, production). VitalTest does **not** claim a base commit SHA in the PR comment unless you pass `base-ref` explicitly. (In static mode, `base-ref` defaults to `pull_request.base.sha` from the GitHub event.)
+
+### Preview URLs via `deployment_status` (Vercel & Netlify)
+
+GitHub's [`deployment_status` event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#deployment_status) fires when a deployment changes state. Per [Vercel for GitHub docs](https://vercel.com/docs/git/vercel-for-github), Vercel emits `deployment_status` events with the deployment URL in `github.event.deployment_status.target_url` and the deployed commit SHA in `github.event.deployment.sha`.
+
+> **Note:** Netlify Deploy Preview `deployment_status` payloads are **unverified** in this repository—inspect `github.event` once in your own repo before relying on `target_url` for Netlify.
+
+```yaml
+on: deployment_status
+permissions:
+  pull-requests: write
+  contents: read
+jobs:
+  vitaltest:
+    if: github.event.deployment_status.state == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: find_pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SHA: ${{ github.event.deployment.sha }}
+        run: |
+          PR_NUMBER="$(gh api "repos/${{ github.repository }}/commits/${COMMIT_SHA}/pulls" --jq '.[0].number // empty')"
+          echo "pr=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+      - uses: vitaltest-gh/VitalTest/apps/action@<vitaltest-commit-sha>
+        if: steps.find_pr.outputs.pr != ''
+        with:
+          base-url: https://prod.example.com/
+          head-url: ${{ github.event.deployment_status.target_url }}
+          head-ref: ${{ github.event.deployment.sha }}
+          flow: flows/critical.json
+```
+
+#### Fallback: polling the `vercel[bot]` PR comment
+
+Some Vercel setups do not emit GitHub Deployments API (`deployment_status`) events and instead post the preview URL in a PR comment authored by `vercel[bot]`. In a `pull_request` workflow, you can poll the PR comments until `vercel[bot]` posts a `.vercel.app` URL (unverified on your specific Vercel project settings):
+
+```yaml
+- id: vercel_preview
+  env:
+    GH_TOKEN: ${{ github.token }}
+    REPO: ${{ github.repository }}
+    PR: ${{ github.event.pull_request.number }}
+  run: |
+    for i in $(seq 1 24); do
+      URL="$(gh api "repos/${REPO}/issues/${PR}/comments" --jq '[.[] | select(.user.login == "vercel[bot]") | .body] | last // empty' | grep -oE 'https://[a-zA-Z0-9-]+\.vercel\.app' | head -n 1 || true)"
+      if [ -n "$URL" ]; then
+        echo "url=${URL}" >> "$GITHUB_OUTPUT"
+        exit 0
+      fi
+      sleep 10
+    done
+    echo "Timed out waiting for vercel[bot] preview URL" >&2
+    exit 1
+```
+
+### Protected previews
+
+- **Vercel Deployment Protection:** Per [Vercel's Protection Bypass for Automation docs](https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/protection-bypass-automation), pass your `VERCEL_AUTOMATION_BYPASS_SECRET` (stored as a GitHub Actions secret) via the `headers` input using `x-vercel-protection-bypass` (and optionally `x-vercel-set-bypass-cookie: true` for redirects/sub-navigations):
+  ```yaml
+  with:
+    base-url: https://prod.example.com/
+    head-url: ${{ github.event.deployment_status.target_url }}
+    header-origins: ${{ github.event.deployment_status.target_url }}
+    headers: |
+      x-vercel-protection-bypass: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+      x-vercel-set-bypass-cookie: true
+  ```
+- **Netlify:** Per [Netlify's password protection docs](https://docs.netlify.com/manage/security/secure-access-to-sites/password-protection/), dashboard-level site-wide password protection has no public static bypass header. If you need automated access, configure HTTP Basic Auth via [`_headers` (`Basic-Auth`)](https://docs.netlify.com/manage/routing/headers/) and pass an `Authorization: Basic <base64>` header from a GitHub secret (scoped to `header-origins`).
 
 ## How accurate is it?
 

@@ -2,6 +2,21 @@
 
 All notable changes to VitalTest are documented in this file.
 
+## 0.2.2 (unreleased)
+
+### Fixed
+
+- **Issue #3 (`srcdoc` iframe transfer mismatch):** `packages/runner/src/collect/nodeMetrics.ts` now matches `Network.loadingFinished` events against prior `Network.requestWillBeSent` events (and skips non-network schemes and blocked URLs), aligning CDP and HAR byte accounting for pages with inline `<iframe srcdoc="...">` widgets such as Netlify's HUD drawer while keeping `reconcileTransfer()` as the safety net.
+- **URL mode `base-ref` honesty:** in URL mode, `base-ref` is no longer auto-populated from `pull_request.base.sha` unless passed explicitly, because `base-url` measures the live site as served at run time.
+
+### Added
+
+- **Plain-word `UNVERIFIED` bytes explanation:** PR comments now explain under the verdict table why `Transferred bytes` has no verdict (which side mismatched, median unattributed KB gap, and unmatched URLs when known).
+- **Preview-platform request blocking:** new Action inputs `block-requests` (multiline URL globs) and `block-defaults` (default `true`, verified Netlify HUD and Vercel Toolbar feedback patterns only) plus CLI flags `--block-pattern` / `--no-block-defaults`. Blocked requests are excluded consistently on both CDP and HAR sides and reported in the PR comment.
+- **Target health guard (`UNMEASURABLE`):** flags non-2xx HTTP status, cross-site redirects, empty/`<200 B` documents, and asymmetric redirects as `UNMEASURABLE` (no verdicts, exit `0`), and warns (non-blocking) on differing titles or auth-wall titles even on HTTP 200. Target status, final URL, size, and title appear in the PR comment's `Target health` details.
+- **Relative flow URLs & strict validation:** flows support relative `goto` paths (e.g. `"/shop?a=1"`), reject userinfo (`user:pass@host`) and protocol-relative `//` URLs, and fail validation if an absolute `goto` step uses a different origin than the first `goto` step.
+- **Integrations documentation** in `README.md` covering Vercel/Netlify `deployment_status`, `vercel[bot]` comment fallback, protected previews, and `base-url` semantics.
+
 ## 0.2.1 (unreleased)
 
 ### Fixed
